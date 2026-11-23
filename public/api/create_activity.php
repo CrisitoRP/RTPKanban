@@ -10,11 +10,10 @@ $d = json_input();
 $id_proyecto = $d['id_proyecto'] ?? 0;
 $titulo = trim($d['titulo'] ?? '');
 $descripcion = trim($d['descripcion'] ?? '');
-$fecha = $d['fecha'] ?? null;                     // fecha límite
+$fecha = $d['fecha'] ?? null;
 $prioridad = $d['prioridad'] ?? 'media';
 $asignado = $d['asignado_a'] ?? null;
 
-// ✅ Leer los campos que antes se ignoraban
 $fecha_inicio       = !empty($d['fecha_inicio']) ? $d['fecha_inicio'] : null;
 $porcentaje_aporte  = isset($d['porcentaje_aporte']) ? (float)$d['porcentaje_aporte'] : 0;
 $estado             = $d['estado'] ?? 'por_hacer';
@@ -27,16 +26,13 @@ if (!in_array($prioridad, ['baja','media','alta','critica'])) {
     $prioridad = 'media';
 }
 
-// Validar estado permitido
 if (!in_array($estado, ['por_hacer','en_curso','en_revision','programado','completada','bloqueado'])) {
     $estado = 'por_hacer';
 }
 
-// Validar porcentaje
 if ($porcentaje_aporte < 0)   $porcentaje_aporte = 0;
 if ($porcentaje_aporte > 100) $porcentaje_aporte = 100;
 
-// 🔒 Verificar que el proyecto NO esté bloqueado
 bloquear_si_proyecto_bloqueado($id_proyecto);
 
 try {
@@ -52,16 +48,15 @@ try {
         $descripcion ?: null,
         $estado,
         $prioridad,
-        $fecha_inicio ?: null,       // ✅ ahora SÍ se guarda
+        $fecha_inicio ?: null,
         $fecha ?: null,
         $asignado ?: null,
-        $porcentaje_aporte,          // ✅ ahora SÍ se guarda
+        $porcentaje_aporte,
         $user['id_usuario']
     ]);
 
     $id_actividad = $stmt->fetch()['id_actividad'];
 
-    // 📝 Registrar en el historial del proyecto
     registrar_historial(
         $id_proyecto,
         'creacion',
@@ -77,7 +72,6 @@ try {
         ]
     );
 
-    // Notificar al asignado si es otro usuario
     if ($asignado && $asignado != $user['id_usuario']) {
         db()->prepare("
             INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, id_actividad, tipo, titulo, mensaje)
@@ -90,6 +84,9 @@ try {
             'Se te asignó la actividad "' . $titulo . '"'
         ]);
     }
+
+    // ✅ NUEVO: recalcular % de avance del proyecto
+    recalcular_avance_proyecto($id_proyecto);
 
     json_response(['ok' => true, 'id_actividad' => $id_actividad]);
 

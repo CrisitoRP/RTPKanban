@@ -68,4 +68,7 @@ if ($accion === 'eliminar') {
     );
 }
 
+// ✅ NUEVO: recalcular % de avance del proyecto
+recalcular_avance_proyecto($id_proyecto);
+
 json_response(['ok' => true]);

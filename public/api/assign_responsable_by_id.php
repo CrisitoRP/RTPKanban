@@ -29,11 +29,41 @@ if (!$stmt->fetch()) {
     echo json_encode(['error' => 'El usuario no pertenece al proyecto']); exit;
 }
 
+// Insertar el responsable
 $stmt = db()->prepare("
     INSERT INTO gestion_actividades_responsables (id_actividad, id_usuario)
     VALUES (?, ?)
     ON CONFLICT (id_actividad, id_usuario) DO NOTHING
 ");
 $stmt->execute([$id_actividad, $id_usuario]);
+
+// ✅ NUEVO: Notificar al usuario asignado (solo si se insertó un nuevo registro)
+if ($stmt->rowCount() > 0 && $id_usuario != $user['id_usuario']) {
+    try {
+        // Obtener el nombre del proyecto y el título de la actividad
+        $stmtInfo = db()->prepare("
+            SELECT p.nombre AS proyecto_nombre, a.titulo AS actividad_titulo
+            FROM gestion_actividades a
+            JOIN gestion_proyectos p ON p.id_proyecto = a.id_proyecto
+            WHERE a.id_actividad = ?
+        ");
+        $stmtInfo->execute([$id_actividad]);
+        $info = $stmtInfo->fetch();
+
+        if ($info) {
+            db()->prepare("
+                INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, id_actividad, tipo, titulo, mensaje)
+                VALUES (?, ?, ?, 'asignacion', 'Nueva actividad asignada', ?)
+            ")->execute([
+                $id_usuario,
+                $id_proyecto,
+                $id_actividad,
+                $user['nombre_completo'] . ' te ha asignado la actividad "' . $info['actividad_titulo'] . '" en el proyecto "' . $info['proyecto_nombre'] . '".'
+            ]);
+        }
+    } catch (Throwable $e) {
+        error_log('Error al notificar asignación: ' . $e->getMessage());
+    }
+}
 
 echo json_encode(['ok' => true]);

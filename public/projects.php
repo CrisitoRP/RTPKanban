@@ -57,6 +57,7 @@ if ($user['rol'] === 'administrador') {
 
 // Cargar miembros de todos los proyectos y calcular su % de avance
 $miembros_por_proyecto = [];
+$resumen_acts_por_proyecto = [];
 if (!empty($proyectos)) {
     $ids = array_column($proyectos, 'id_proyecto');
     $in  = implode(',', array_fill(0, count($ids), '?'));
@@ -132,6 +133,50 @@ if (!empty($proyectos)) {
         unset($m);
     }
     unset($lista);
+
+    // 6. Resumen de actividades por proyecto
+    foreach ($acts_db as $act) {
+        $id_p = (int)$act['id_proyecto'];
+        if (!isset($resumen_acts_por_proyecto[$id_p])) {
+            $resumen_acts_por_proyecto[$id_p] = [
+                'total'       => 0,
+                'por_hacer'   => 0,
+                'en_curso'    => 0,
+                'en_revision' => 0,
+                'programado'  => 0,
+                'bloqueado'   => 0,
+                'completada'  => 0,
+            ];
+        }
+        $resumen_acts_por_proyecto[$id_p]['total']++;
+        $estado = $act['estado'] ?? 'por_hacer';
+        if (isset($resumen_acts_por_proyecto[$id_p][$estado])) {
+            $resumen_acts_por_proyecto[$id_p][$estado]++;
+        }
+    }
+
+    // 6b. ESTADO DERIVADO POR PRIORIDAD JERÁRQUICA (incluye bloqueado)
+    foreach ($resumen_acts_por_proyecto as $id_p => &$res) {
+        if ($res['total'] === 0) {
+            $res['estado_derivado'] = null;
+        } elseif ($res['bloqueado'] > 0) {
+            // Cualquier actividad bloqueada → proyecto BLOQUEADO (prioridad absoluta)
+            $res['estado_derivado'] = 'bloqueado';
+        } elseif ($res['en_revision'] > 0) {
+            $res['estado_derivado'] = 'en_revision';
+        } elseif ($res['en_curso'] > 0) {
+            $res['estado_derivado'] = 'en_curso';
+        } elseif ($res['por_hacer'] > 0) {
+            $res['estado_derivado'] = 'sin_iniciar';
+        } elseif ($res['programado'] > 0) {
+            $res['estado_derivado'] = 'programado';
+        } elseif ($res['completada'] === $res['total']) {
+            $res['estado_derivado'] = 'finalizado';
+        } else {
+            $res['estado_derivado'] = null;
+        }
+    }
+    unset($res);
 }
 
 $col_programado  = [];
@@ -144,6 +189,10 @@ $col_bloqueado   = [];
 $ahora = time();
 
 foreach ($proyectos as $p) {
+    $id_p = (int)$p['id_proyecto'];
+    $estado_derivado = $resumen_acts_por_proyecto[$id_p]['estado_derivado'] ?? null;
+
+    // 1) Prioridad absoluta: columna manual (movimiento con las 3 líneas)
     if (!empty($p['columna_manual'])) {
         switch ($p['columna_manual']) {
             case 'bloqueado':   $col_bloqueado[]   = $p; continue 2;
@@ -156,17 +205,32 @@ foreach ($proyectos as $p) {
         }
     }
 
+    // 2) Bloqueado por flag
     if (!empty($p['bloqueado'])) {
         $col_bloqueado[] = $p;
         continue;
     }
 
+    // 3) Programado por fecha de apertura futura
     $fecha_ap = !empty($p['fecha_apertura']) ? strtotime($p['fecha_apertura']) : null;
     if ($fecha_ap && $fecha_ap > $ahora) {
         $col_programado[] = $p;
         continue;
     }
 
+    // 4) Estado derivado por prioridad de actividades (si NO se movió manualmente)
+    if ($estado_derivado !== null) {
+        switch ($estado_derivado) {
+            case 'bloqueado':   $col_bloqueado[]   = $p; continue 2;
+            case 'en_revision': $col_en_revision[] = $p; continue 2;
+            case 'en_curso':    $col_en_curso[]    = $p; continue 2;
+            case 'sin_iniciar': $col_sin_iniciar[] = $p; continue 2;
+            case 'programado':  $col_programado[]  = $p; continue 2;
+            case 'finalizado':  $col_finalizado[]  = $p; continue 2;
+        }
+    }
+
+    // 5) Fallback: lógica original (proyectos sin actividades)
     if ($p['estado'] === 'finalizado') {
         $col_finalizado[] = $p;
     } elseif ($p['porcentaje_avance'] == 0) {
@@ -322,7 +386,6 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
         </div>
 
         <?php if ($ver_activos): ?>
-            <!-- ============ VISTA KANBAN (ACTIVOS) ============ -->
             <div class="projects-board<?= $puede_reordenar ? ' board-reordenable' : '' ?>">
 
                 <div class="board-column" data-col="sin_iniciar">
@@ -333,7 +396,7 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="sin_iniciar">
                         <?php foreach ($col_sin_iniciar as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
@@ -346,7 +409,7 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="en_curso">
                         <?php foreach ($col_en_curso as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
@@ -359,7 +422,7 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="en_revision">
                         <?php foreach ($col_en_revision as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
@@ -372,12 +435,11 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="finalizado">
                         <?php foreach ($col_finalizado as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
 
-                <!-- ===== PROGRAMADOS ===== -->
                 <div class="board-column board-column-programado" data-col="programado">
                     <div class="board-header">
                         <span class="board-dot" style="background:#F08217;"></span>
@@ -386,12 +448,11 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="programado">
                         <?php foreach ($col_programado as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
 
-                <!-- ===== BLOQUEADOS ===== -->
                 <div class="board-column board-column-bloqueado" data-col="bloqueado">
                     <div class="board-header">
                         <span class="board-dot" style="background:#E5074C;"></span>
@@ -400,7 +461,7 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
                     </div>
                     <div class="board-cards" data-col="bloqueado">
                         <?php foreach ($col_bloqueado as $p): ?>
-                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto); ?>
+                            <?php renderCard($p, $user, $puede_reordenar, $miembros_por_proyecto, $resumen_acts_por_proyecto); ?>
                         <?php endforeach; ?>
                     </div>
                 </div>
@@ -408,7 +469,6 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
             </div>
 
         <?php else: ?>
-            <!-- ============ VISTA LISTA A–Z (ARCHIVADOS) ============ -->
             <?php if (empty($proyectos)): ?>
                 <div class="archived-empty">
                     <div style="font-size:40pt; margin-bottom:12px;">📦</div>
@@ -430,7 +490,7 @@ $puede_reordenar = $ver_activos && $user['rol'] === 'administrador';
 </div>
 
 <?php
-function renderCard($p, $user, $puede_reordenar = false, $miembros_por_proyecto = []) {
+function renderCard($p, $user, $puede_reordenar = false, $miembros_por_proyecto = [], $resumen_acts_por_proyecto = []) {
     $progreso = (float) $p['porcentaje_avance'];
     $pctVisible = min(100, max(0, $progreso));
     $resto = 100 - $pctVisible;
@@ -444,6 +504,11 @@ function renderCard($p, $user, $puede_reordenar = false, $miembros_por_proyecto 
 
     $miembros = $miembros_por_proyecto[(int)$p['id_proyecto']] ?? [];
     $total_miembros = count($miembros);
+
+    $resumen_act = $resumen_acts_por_proyecto[(int)$p['id_proyecto']] ?? [
+        'total' => 0, 'por_hacer' => 0, 'en_curso' => 0, 'en_revision' => 0,
+        'programado' => 0, 'bloqueado' => 0, 'completada' => 0, 'estado_derivado' => null
+    ];
     ?>
     <div class="project-card <?= $bloqueado ? 'card-bloqueado' : '' ?> <?= $programado ? 'card-programado' : '' ?>"
          id="proyecto-<?= (int)$p['id_proyecto'] ?>"
@@ -515,13 +580,24 @@ function renderCard($p, $user, $puede_reordenar = false, $miembros_por_proyecto 
                     <script>
                         if (!window.EQUIPOS_PROYECTOS) window.EQUIPOS_PROYECTOS = {};
                         window.EQUIPOS_PROYECTOS[<?= (int)$p['id_proyecto'] ?>] = <?= json_encode($miembros) ?>;
+
+                        if (!window.RESUMEN_ACTS_PROYECTO) window.RESUMEN_ACTS_PROYECTO = {};
+                        window.RESUMEN_ACTS_PROYECTO[<?= (int)$p['id_proyecto'] ?>] = <?= json_encode($resumen_act) ?>;
                     </script>
                 <?php elseif ($p['responsable_nombre']): ?>
                     <div class="project-card-avatar" title="<?= h($p['responsable_nombre']) ?>">
                         <?= h(iniciales($p['responsable_nombre'])) ?>
                     </div>
+                    <script>
+                        if (!window.RESUMEN_ACTS_PROYECTO) window.RESUMEN_ACTS_PROYECTO = {};
+                        window.RESUMEN_ACTS_PROYECTO[<?= (int)$p['id_proyecto'] ?>] = <?= json_encode($resumen_act) ?>;
+                    </script>
                 <?php else: ?>
                     <div class="project-card-avatar" style="background:#94a3b8;" title="Sin asignar">?</div>
+                    <script>
+                        if (!window.RESUMEN_ACTS_PROYECTO) window.RESUMEN_ACTS_PROYECTO = {};
+                        window.RESUMEN_ACTS_PROYECTO[<?= (int)$p['id_proyecto'] ?>] = <?= json_encode($resumen_act) ?>;
+                    </script>
                 <?php endif; ?>
             </div>
         </div>
@@ -585,14 +661,13 @@ function renderArchivedRow($p) {
 }
 ?>
 
+<!-- ================= STYLES ================= -->
 <style>
-/* ============ FIX: content y board para scroll horizontal visible ============ */
 .content {
     min-height: 100vh;
     display: flex;
     flex-direction: column;
 }
-/* ===== BOARD: scroll idéntico a project_detail.php (nativo del navegador) ===== */
 .projects-board {
     display: grid;
     grid-template-columns: repeat(6, 280px);
@@ -601,7 +676,6 @@ function renderArchivedRow($p) {
     overflow-x: auto;
     padding-bottom: 10px;
     margin-bottom: 24px;
-    min-height: calc(100vh - 320px);
 }
 
 .projects-actions {
@@ -654,7 +728,6 @@ function renderArchivedRow($p) {
     font-weight: 700;
 }
 
-/* ============ BOTONES ============ */
 .projects-actions .btn {
     position: relative;
     transition: all .2s ease;
@@ -694,21 +767,20 @@ function renderArchivedRow($p) {
     filter: brightness(1.05);
 }
 
-/* ============ BOARD (ACTIVOS) ============ */
 .board-column {
     background: #f8fafc;
     border-radius: 12px;
     padding: 14px;
-    min-height: calc(100vh - 360px);
     width: 280px;
     box-sizing: border-box;
     transition: box-shadow .3s cubic-bezier(0.22, 1, 0.36, 1), background .3s ease;
+    height: auto;
+    min-height: 0;
 }
 .board-column.drag-over-target {
     box-shadow: 0 0 0 2px rgba(120, 190, 32, 0.25), 0 0 32px rgba(120, 190, 32, 0.35), 0 0 60px rgba(120, 190, 32, 0.15);
     background: #fbfef5;
 }
-/* Columnas programado / bloqueado: diseño diferenciado pero DESTINO VÁLIDO */
 .board-column.board-column-programado {
     background: #fff7ed;
     border: 1px dashed #fed7aa;
@@ -759,7 +831,6 @@ function renderArchivedRow($p) {
 }
 .board-cards { display: flex; flex-direction: column; gap: 10px; min-height: 40px; }
 
-/* ============ CARD (ACTIVOS) ============ */
 .project-card {
     background: white;
     border-radius: 10px;
@@ -849,7 +920,6 @@ function renderArchivedRow($p) {
     100% { background: white; box-shadow: 0 0 0 0 rgba(120, 190, 32, 0), 0 0 0 rgba(120, 190, 32, 0); transform: scale(1); }
 }
 
-/* ===== CARD BLOQUEADO ===== */
 .project-card.card-bloqueado {
     border-left-color: #E5074C;
     background: #fde8ec;
@@ -897,7 +967,6 @@ function renderArchivedRow($p) {
     position: relative; font-size: 8pt; font-weight: 700; color: var(--rtp-verde-dark); z-index: 1;
 }
 
-/* ============ FECHAS EN LA TARJETA ============ */
 .project-card-dates {
     display: flex;
     flex-wrap: wrap;
@@ -974,7 +1043,6 @@ function renderArchivedRow($p) {
 .project-card.card-programado .project-card-avatar { background: #F08217; }
 .project-card.hidden { display: none; }
 
-/* ============ LISTA A-Z (ARCHIVADOS) ============ */
 .archived-list {
     display: flex;
     flex-direction: column;
@@ -1015,77 +1083,39 @@ function renderArchivedRow($p) {
     border-radius: 12px;
     border: 1px solid rgba(253, 198, 10, 0.35);
 }
-.archived-row-main {
-    flex: 1;
-    min-width: 0;
-}
+.archived-row-main { flex: 1; min-width: 0; }
 .archived-row-title {
-    font-weight: 700;
-    font-size: 12pt;
-    color: var(--rtp-guinda);
-    margin-bottom: 4px;
-    line-height: 1.3;
+    font-weight: 700; font-size: 12pt; color: var(--rtp-guinda);
+    margin-bottom: 4px; line-height: 1.3;
 }
 .archived-row-meta {
-    font-size: 9.5pt;
-    color: var(--rtp-gris);
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    align-items: center;
+    font-size: 9.5pt; color: var(--rtp-gris);
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
 }
 .archived-row-pct {
-    position: relative;
-    width: 38px;
-    height: 38px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+    position: relative; width: 38px; height: 38px;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-.archived-row-pct svg {
-    position: absolute;
-    top: 0; left: 0;
-    transform: rotate(-90deg);
-}
+.archived-row-pct svg { position: absolute; top: 0; left: 0; transform: rotate(-90deg); }
 .archived-row-pct-text {
-    position: relative;
-    font-size: 7.5pt;
-    font-weight: 700;
-    color: var(--rtp-verde-dark);
-    z-index: 1;
+    position: relative; font-size: 7.5pt; font-weight: 700;
+    color: var(--rtp-verde-dark); z-index: 1;
 }
-.archived-row-resp {
-    display: flex;
-    align-items: center;
-    flex-shrink: 0;
-}
+.archived-row-resp { display: flex; align-items: center; flex-shrink: 0; }
 .archived-row-arrow {
-    font-size: 18pt;
-    color: #FDC60A;
-    flex-shrink: 0;
+    font-size: 18pt; color: #FDC60A; flex-shrink: 0;
     transition: transform .2s ease, color .2s ease;
 }
-.archived-row:hover .archived-row-arrow {
-    transform: translateX(4px);
-    color: #b58900;
-}
+.archived-row:hover .archived-row-arrow { transform: translateX(4px); color: #b58900; }
 .archived-row.hidden { display: none; }
 
 .archived-empty {
-    text-align: center;
-    padding: 60px 20px;
-    color: var(--rtp-gris);
-    background: #f8fafc;
-    border-radius: 12px;
-    margin-top: 10px;
+    text-align: center; padding: 60px 20px;
+    color: var(--rtp-gris); background: #f8fafc;
+    border-radius: 12px; margin-top: 10px;
 }
-.archived-empty p {
-    font-size: 11pt;
-    font-style: italic;
-}
+.archived-empty p { font-size: 11pt; font-style: italic; }
 
-/* ============ RESPONSIVE ============ */
 @media (max-width: 1600px) {
     .projects-board { grid-template-columns: repeat(6, 280px); }
 }
@@ -1098,63 +1128,38 @@ function renderArchivedRow($p) {
 /* ============================================================
    MODAL RESUMEN DE USUARIO
    ============================================================ */
-#modalResumenUsuario {
-    padding: 20px;
-    align-items: center;
-    justify-content: center;
-}
+#modalResumenUsuario { padding: 20px; align-items: center; justify-content: center; }
 #modalResumenUsuario .modal-content {
-    max-width: 920px;
-    width: 100%;
-    max-height: 95vh;
-    padding: 0;
-    border-radius: 20px;
-    border-top: none;
-    display: block;
-    overflow-y: auto;
-    overflow-x: hidden;
+    max-width: 920px; width: 100%; max-height: 95vh; padding: 0;
+    border-radius: 20px; border-top: none; display: block;
+    overflow-y: auto; overflow-x: hidden;
     box-shadow: 0 25px 80px rgba(0,0,0,0.25);
-    scrollbar-width: auto;
-    scrollbar-color: #78BE20 #f1f5f9;
+    scrollbar-width: auto; scrollbar-color: #78BE20 #f1f5f9;
 }
 #modalResumenUsuario .modal-content::-webkit-scrollbar { width: 14px; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 8px; }
-#modalResumenUsuario .modal-content::-webkit-scrollbar-thumb { background: #78BE20; border-radius: 8px; border: 3px solid #f1f5f9; transition: background .2s ease; }
+#modalResumenUsuario .modal-content::-webkit-scrollbar-thumb { background: #78BE20; border-radius: 8px; border: 3px solid #f1f5f9; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar-thumb:hover { background: #5fa015; }
-
 #modalResumenUsuario .close {
-    z-index: 10;
-    color: #fff;
-    text-shadow: 0 2px 4px rgba(0,0,0,0.3);
-    font-size: 28pt;
-    position: absolute;
-    top: 12px;
-    right: 16px;
-    opacity: 0.8;
+    z-index: 10; color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+    font-size: 28pt; position: absolute; top: 12px; right: 16px; opacity: 0.8;
 }
 #modalResumenUsuario .close:hover { opacity: 1; }
 .resumen-hero {
     background: linear-gradient(135deg, var(--rtp-guinda) 0%, #5a0f24 100%);
-    padding: 40px 48px 50px;
-    color: #fff;
-    position: relative;
+    padding: 40px 48px 50px; color: #fff; position: relative;
 }
 .resumen-hero::after {
-    content: '';
-    position: absolute;
-    bottom: -1px; left: 0; right: 0; height: 40px;
-    background: #fff;
-    border-radius: 40px 40px 0 0;
+    content: ''; position: absolute; bottom: -1px; left: 0; right: 0; height: 40px;
+    background: #fff; border-radius: 40px 40px 0 0;
 }
 .resumen-hero-inner { display: flex; align-items: center; gap: 32px; position: relative; z-index: 2; }
 .resumen-user-avatar-big {
-    width: 100px; height: 100px; border-radius: 50%;
-    background: #fff;
+    width: 100px; height: 100px; border-radius: 50%; background: #fff;
     display: flex; align-items: center; justify-content: center;
     font-weight: 800; font-size: 30pt; color: var(--rtp-guinda);
     box-shadow: 0 8px 24px rgba(0,0,0,0.3);
-    border: 4px solid rgba(255,255,255,0.5);
-    flex-shrink: 0;
+    border: 4px solid rgba(255,255,255,0.5); flex-shrink: 0;
 }
 .resumen-user-meta { flex: 1; min-width: 0; }
 .resumen-user-name-big {
@@ -1163,72 +1168,38 @@ function renderArchivedRow($p) {
 }
 .resumen-user-email-big { font-size: 12pt; color: rgba(255,255,255,0.85); word-break: break-all; margin-bottom: 10px; }
 .resumen-rol-badge {
-    background: rgba(255,255,255,0.2);
-    color: #fff;
-    padding: 6px 16px;
-    border-radius: 999px;
-    font-size: 10pt;
-    font-weight: 700;
-    text-transform: capitalize;
+    background: rgba(255,255,255,0.2); color: #fff;
+    padding: 6px 16px; border-radius: 999px; font-size: 10pt;
+    font-weight: 700; text-transform: capitalize;
 }
 .resumen-body { padding: 0 48px 36px; }
-
 .resumen-dashboard {
-    display: grid;
-    grid-template-columns: 220px 1fr;
-    gap: 40px;
-    align-items: center;
-    margin-top: -20px;
-    margin-bottom: 32px;
+    display: grid; grid-template-columns: 220px 1fr; gap: 40px;
+    align-items: center; margin-top: -20px; margin-bottom: 32px;
 }
 .resumen-progress-card {
-    background: #f8fafc;
-    border-radius: 16px;
-    padding: 30px;
+    background: #f8fafc; border-radius: 16px; padding: 30px;
     display: flex; flex-direction: column; align-items: center;
-    border: 1px solid #e2e8f0;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.04);
+    border: 1px solid #e2e8f0; box-shadow: 0 4px 12px rgba(0,0,0,0.04);
 }
 .resumen-progress-ring-big { position: relative; width: 150px; height: 150px; display: flex; align-items: center; justify-content: center; }
 .resumen-progress-ring-big svg { position: absolute; top: 0; left: 0; width: 150px; height: 150px; transform: rotate(-90deg); }
 .resumen-progress-text-big { position: relative; font-size: 26pt; font-weight: 800; z-index: 1; }
 .resumen-progress-label { font-size: 10pt; color: #64748b; text-transform: uppercase; font-weight: 700; margin-top: 12px; text-align: center; }
-.resumen-stats-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
-}
+.resumen-stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 .resumen-stat-card {
-    background: #fff;
-    border-radius: 12px;
-    padding: 20px 16px;
-    text-align: center;
-    border: 1px solid #e2e8f0;
-    border-left-width: 4px;
-    transition: all .2s ease;
-    cursor: pointer;
-    user-select: none;
+    background: #fff; border-radius: 12px; padding: 20px 16px;
+    text-align: center; border: 1px solid #e2e8f0; border-left-width: 4px;
+    transition: all .2s ease; cursor: pointer; user-select: none;
     box-shadow: 0 2px 6px rgba(0,0,0,0.02);
 }
-.resumen-stat-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 8px 20px rgba(0,0,0,0.08);
-    border-color: #cbd5e1;
-}
-.resumen-stat-card.filtro-activo {
-    background: #f8fafc;
-    box-shadow: inset 0 0 0 2px var(--rtp-guinda);
-    border-color: var(--rtp-guinda);
-}
+.resumen-stat-card:hover { transform: translateY(-3px); box-shadow: 0 8px 20px rgba(0,0,0,0.08); border-color: #cbd5e1; }
+.resumen-stat-card.filtro-activo { background: #f8fafc; box-shadow: inset 0 0 0 2px var(--rtp-guinda); border-color: var(--rtp-guinda); }
 .resumen-stat-num { display: block; font-size: 22pt; font-weight: 800; line-height: 1; margin-bottom: 8px; }
 .resumen-stat-lbl { display: block; font-size: 9pt; color: #64748b; text-transform: uppercase; font-weight: 700; }
 .resumen-alertas-section {
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-radius: 14px;
-    padding: 24px;
-    margin-bottom: 28px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.02);
+    background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 24px; margin-bottom: 28px; box-shadow: 0 2px 8px rgba(0,0,0,0.02);
 }
 .resumen-alertas-title {
     font-size: 12pt; font-weight: 800; color: var(--rtp-guinda);
@@ -1236,50 +1207,42 @@ function renderArchivedRow($p) {
 }
 .resumen-alerta-item {
     display: flex; align-items: center; gap: 16px;
-    padding: 14px 16px;
-    background: #fff7ed;
-    border-radius: 10px;
-    border-left: 4px solid #F08217;
-    margin-bottom: 10px;
-    font-size: 11pt;
+    padding: 14px 16px; background: #fff7ed; border-radius: 10px;
+    border-left: 4px solid #F08217; margin-bottom: 10px; font-size: 11pt;
 }
 .resumen-alerta-item.bloqueo { background: #fde8ec; border-left-color: #E5074C; }
 .resumen-alerta-item.vencida { background: #fef2f2; border-left-color: #dc2626; }
 .resumen-alerta-txt { flex: 1; color: var(--rtp-negro); font-weight: 600; line-height: 1.4; }
 .resumen-alerta-txt span { display: block; font-size: 9.5pt; color: #64748b; font-weight: 400; margin-top: 4px; }
-.resumen-alertas-vacio { text-align: center; color: #027a35; font-weight: 600; padding: 16px; font-size: 11pt; background: #f0faf1; border-radius: 10px; border: 1px dashed #a7f3d0; }
+.resumen-alertas-vacio {
+    text-align: center; color: #027a35; font-weight: 600;
+    padding: 16px; font-size: 11pt; background: #f0faf1;
+    border-radius: 10px; border: 1px dashed #a7f3d0;
+}
 .resumen-actividades-section { margin-top: 8px; }
 .resumen-actividades-header {
     display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 16px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid #e2e8f0;
+    margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;
 }
 .resumen-actividades-header h3 {
-    margin: 0; font-size: 12pt; font-weight: 800; color: var(--rtp-guinda);
-    text-transform: uppercase;
+    margin: 0; font-size: 12pt; font-weight: 800; color: var(--rtp-guinda); text-transform: uppercase;
 }
 .resumen-actividades-count {
     background: #ecf9d9; color: var(--rtp-verde-dark);
     padding: 5px 14px; border-radius: 999px; font-size: 9.5pt; font-weight: 700;
 }
 .btn-ver-todas {
-    background: #f1f5f9; color: #475569; border: none; padding: 6px 14px; border-radius: 999px; font-size: 9.5pt; font-weight: 700; cursor: pointer; transition: all .15s;
+    background: #f1f5f9; color: #475569; border: none;
+    padding: 6px 14px; border-radius: 999px; font-size: 9.5pt;
+    font-weight: 700; cursor: pointer; transition: all .15s;
 }
 .btn-ver-todas:hover { background: #e2e8f0; color: var(--rtp-guinda); }
-.resumen-acts-list {
-    display: flex; flex-direction: column; gap: 12px;
-    padding-right: 6px;
-}
+.resumen-acts-list { display: flex; flex-direction: column; gap: 12px; padding-right: 6px; }
 .resumen-act-item {
     display: flex; align-items: center; gap: 16px;
-    padding: 14px 18px;
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-left-width: 4px;
-    border-radius: 12px;
-    transition: transform .15s ease, box-shadow .15s ease;
-    cursor: pointer;
+    padding: 14px 18px; background: #fff; border: 1px solid #e2e8f0;
+    border-left-width: 4px; border-radius: 12px;
+    transition: transform .15s ease, box-shadow .15s ease; cursor: pointer;
 }
 .resumen-act-item:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(0,0,0,0.06); border-color: var(--rtp-verde); }
 .resumen-act-info { flex: 1; min-width: 0; }
@@ -1291,13 +1254,8 @@ function renderArchivedRow($p) {
     font-size: 10pt; font-weight: 800; white-space: nowrap;
 }
 .resumen-empty-acts {
-    background: #f8fafc;
-    padding: 40px 20px;
-    border-radius: 12px;
-    text-align: center;
-    color: #94a3b8;
-    font-style: italic;
-    font-size: 11pt;
+    background: #f8fafc; padding: 40px 20px; border-radius: 12px;
+    text-align: center; color: #94a3b8; font-style: italic; font-size: 11pt;
     border: 2px dashed #e2e8f0;
 }
 .resumen-empty-acts .icon { font-size: 32pt; display: block; margin-bottom: 12px; }
@@ -1318,108 +1276,32 @@ function renderArchivedRow($p) {
 .modal-content .close { position: absolute; top: 10px; right: 16px; font-size: 22pt; line-height: 1; cursor: pointer; color: var(--rtp-gris); background: none; border: none; font-weight: bold; padding: 0; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 50%; transition: all .15s; }
 .modal-content .close:hover { background: #fee2e2; color: #E5074C; }
 
-/* ============================================================
-   MODAL: EQUIPO DEL PROYECTO (MINI POPUP)
-   ============================================================ */
-#modalEquipo .modal-content {
-    max-width: 420px;
-    border-top: 5px solid var(--rtp-verde);
-    padding: 20px 24px;
-    border-radius: 16px;
-}
-#modalEquipo h2 {
-    color: var(--rtp-guinda);
-    font-size: 15pt;
-    font-weight: 800;
-    margin-bottom: 4px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-#modalEquipo .subtitulo-equipo {
-    color: #64748b;
-    font-size: 10.5pt;
-    margin-bottom: 16px;
-    line-height: 1.4;
-}
-.equipo-lista {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    max-height: 350px;
-    overflow-y: auto;
-    padding-right: 4px;
-}
+/* MODAL EQUIPO */
+#modalEquipo .modal-content { max-width: 420px; border-top: 5px solid var(--rtp-verde); padding: 20px 24px; border-radius: 16px; }
+#modalEquipo h2 { color: var(--rtp-guinda); font-size: 15pt; font-weight: 800; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+#modalEquipo .subtitulo-equipo { color: #64748b; font-size: 10.5pt; margin-bottom: 16px; line-height: 1.4; }
+.equipo-lista { display: flex; flex-direction: column; gap: 10px; max-height: 350px; overflow-y: auto; padding-right: 4px; }
 .equipo-lista::-webkit-scrollbar { width: 5px; }
 .equipo-lista::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
 .equipo-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    cursor: pointer;
-    transition: all .15s ease;
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0;
+    border-radius: 10px; cursor: pointer; transition: all .15s ease;
 }
-.equipo-item:hover {
-    background: #fff;
-    border-color: var(--rtp-verde);
-    box-shadow: 0 4px 12px rgba(120,190,32,.15);
-    transform: translateY(-1px);
-}
-.equipo-avatar {
-    width: 36px; height: 36px;
-    border-radius: 50%;
-    background: var(--rtp-verde);
-    color: white;
-    display: flex; align-items: center; justify-content: center;
-    font-weight: 700; font-size: 11pt;
-    flex-shrink: 0;
-}
+.equipo-item:hover { background: #fff; border-color: var(--rtp-verde); box-shadow: 0 4px 12px rgba(120,190,32,.15); transform: translateY(-1px); }
+.equipo-avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--rtp-verde); color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11pt; flex-shrink: 0; }
 .equipo-info { flex: 1; min-width: 0; }
-.equipo-nombre {
-    font-weight: 700; color: var(--rtp-negro);
-    font-size: 11pt; line-height: 1.3;
-    margin-bottom: 2px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.equipo-rol {
-    font-size: 9pt; color: #64748b;
-    text-transform: capitalize;
-}
-.equipo-progreso {
-    display: flex; flex-direction: column; align-items: flex-end;
-    flex-shrink: 0;
-}
-.equipo-progreso-texto {
-    font-size: 12pt; font-weight: 800;
-    color: var(--rtp-verde-dark);
-    line-height: 1;
-    margin-bottom: 2px;
-}
-.equipo-progreso-mini-bar {
-    width: 50px; height: 4px;
-    background: #e2e8f0;
-    border-radius: 999px;
-    overflow: hidden;
-}
-.equipo-progreso-mini-bar-fill {
-    height: 100%; background: var(--rtp-verde); border-radius: 999px;
-}
+.equipo-nombre { font-weight: 700; color: var(--rtp-negro); font-size: 11pt; line-height: 1.3; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.equipo-rol { font-size: 9pt; color: #64748b; text-transform: capitalize; }
+.equipo-progreso { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+.equipo-progreso-texto { font-size: 12pt; font-weight: 800; color: var(--rtp-verde-dark); line-height: 1; margin-bottom: 2px; }
+.equipo-progreso-mini-bar { width: 50px; height: 4px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+.equipo-progreso-mini-bar-fill { height: 100%; background: var(--rtp-verde); border-radius: 999px; }
 
-/* ============================================================
-   MODAL DETALLE ACTIVIDAD
-   ============================================================ */
+/* MODAL DETALLE ACTIVIDAD */
 .modal-actividad { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index: 5000; padding:20px; }
 .modal-actividad.hidden { display:none; }
 .actividad-content { background:#fff; border-radius:14px; width:100%; max-width:850px; max-height:92vh; display:flex; flex-direction:column; overflow:hidden; border-left:6px solid var(--rtp-verde); box-shadow:0 20px 60px rgba(0,0,0,.3); }
-.actividad-bloqueo-aviso { background:#fde8ec; border-bottom:3px solid #E5074C; padding:16px 26px; display:flex; align-items:center; gap:16px; }
-.bloqueo-icon { font-size:28pt; flex-shrink:0; }
-.bloqueo-text { color:#991b1b; font-size:10.5pt; line-height:1.5; }
-.bloqueo-text b { color:#E5074C; font-size:13pt; display:block; margin-bottom:4px; }
-
 .actividad-header { display:flex; align-items:flex-start; gap:20px; padding:22px 26px; background:#fafbfc; border-bottom:1px solid #e2e8f0; position:relative; }
 .actividad-pct-circle { width:80px; height:80px; position:relative; flex-shrink:0; display:flex; align-items:center; justify-content:center; }
 .actividad-pct-circle svg { position:absolute; top:0; left:0; width:80px; height:80px; transform:rotate(-90deg); }
@@ -1434,12 +1316,10 @@ function renderArchivedRow($p) {
 .resp-name { margin-right:12px; }
 .actividad-close { position:absolute; top:12px; right:16px; font-size:24pt; line-height:1; cursor:pointer; color:var(--rtp-gris); background:none; border:none; font-weight:bold; padding:0; width:30px; height:30px; display:flex; align-items:center; justify-content:center; border-radius:50%; transition:all .15s; }
 .actividad-close:hover { background:#fee2e2; color:var(--estado-rojo); }
-
 .actividad-body { flex:1; overflow-y:auto; padding:22px 26px; }
 .actividad-section { margin-bottom:24px; }
 .actividad-section-title { font-size:10pt; font-weight:700; color:var(--rtp-guinda); text-transform:uppercase; letter-spacing:.5px; margin-bottom:10px; display:flex; align-items:center; gap:6px; }
 .actividad-descripcion { color:var(--rtp-gris); font-size:10.5pt; line-height:1.6; background:#f8fafc; padding:14px 16px; border-radius:10px; border-left:4px solid var(--rtp-verde); }
-
 .adjuntos-list { display:flex; flex-wrap:wrap; gap:10px; }
 .adjunto-item { display:inline-flex; align-items:center; gap:8px; padding:10px 14px; background:#e0f2fe; color:#075985; border-radius:8px; text-decoration:none; font-size:10pt; transition:all .15s; border-left:3px solid #0ea5e9; }
 .adjunto-item:hover { background:#bae6fd; transform:translateY(-1px); box-shadow:0 4px 10px rgba(14,165,233,.2); }
@@ -1447,7 +1327,6 @@ function renderArchivedRow($p) {
 .adjunto-item.enlace { background:#fef3c7; color:#78350f; border-left-color:#F08217; }
 .adjunto-item .adjunto-icon { font-size:14pt; }
 .adjunto-item .adjunto-name { max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-
 .comentarios-list { display:flex; flex-direction:column; gap:10px; margin-bottom:14px; }
 .comentario-item { background:#f8fafc; border-radius:10px; padding:12px 16px; border-left:4px solid var(--rtp-verde); }
 .comentario-meta { font-size:9pt; color:var(--rtp-gris); margin-bottom:6px; display:flex; align-items:center; gap:8px; }
@@ -1458,323 +1337,82 @@ function renderArchivedRow($p) {
 .btn-modal.secondary { background:#fff; color:var(--rtp-gris); border:2px solid #e2e8f0; }
 .btn-modal.secondary:hover { border-color:var(--rtp-guinda); color:var(--rtp-guinda); }
 
-/* ============================================================
-   MODALES DRAG: PROGRAMADO / BLOQUEADO / APERTURAR
-   ============================================================ */
-#modalDragProgramado .modal-content {
-    max-width: 540px;
-    border-top: 5px solid #F08217;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalDragProgramado h2 {
-    color: #F08217;
-    font-size: 16pt;
-    margin: 0 0 6px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalDragProgramado .drag-sub {
-    color: #78350f;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #fff7ed;
-    border-left: 4px solid #F08217;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+/* MODALES DRAG */
+#modalDragProgramado .modal-content { max-width: 540px; border-top: 5px solid #F08217; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalDragProgramado h2 { color: #F08217; font-size: 16pt; margin: 0 0 6px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalDragProgramado .drag-sub { color: #78350f; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #fff7ed; border-left: 4px solid #F08217; border-radius: 10px; padding: 14px 16px; }
 #modalDragProgramado .drag-sub b { color: #c2410c; }
-#modalDragProgramado .drag-aviso {
-    background: #fef3c7;
-    color: #78350f;
-    border-left: 4px solid #F08217;
-    border-radius: 8px;
-    padding: 12px 14px;
-    font-size: 10pt;
-    line-height: 1.5;
-    margin-bottom: 16px;
-}
+#modalDragProgramado .drag-aviso { background: #fef3c7; color: #78350f; border-left: 4px solid #F08217; border-radius: 8px; padding: 12px 14px; font-size: 10pt; line-height: 1.5; margin-bottom: 16px; }
 #modalDragProgramado .drag-aviso b { color: #9a3412; }
-#modalDragProgramado .drag-countdown-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    width: 100%;
-    padding: 13px 18px;
-    border-radius: 10px;
-    border: none;
-    font-family: inherit;
-    font-size: 11pt;
-    font-weight: 700;
-    background: #e2e8f0;
-    color: #94a3b8;
-    cursor: not-allowed;
-    transition: all .25s ease;
-    margin-bottom: 14px;
-}
-#modalDragProgramado .drag-countdown-btn.ready {
-    background: #F08217;
-    color: #fff;
-    cursor: pointer;
-    box-shadow: 0 6px 16px rgba(240,130,23,.4);
-}
-#modalDragProgramado .drag-countdown-btn.ready:hover {
-    background: #d97412;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(240,130,23,.55);
-}
-#modalDragProgramado .drag-fecha-wrap {
-    display: none;
-    background: #f8fafc;
-    border-left: 4px solid #F08217;
-    border-radius: 10px;
-    padding: 16px;
-    margin-top: 4px;
-}
+#modalDragProgramado .drag-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalDragProgramado .drag-countdown-btn.ready { background: #F08217; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(240,130,23,.4); }
+#modalDragProgramado .drag-countdown-btn.ready:hover { background: #d97412; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(240,130,23,.55); }
+#modalDragProgramado .drag-fecha-wrap { display: none; background: #f8fafc; border-left: 4px solid #F08217; border-radius: 10px; padding: 16px; margin-top: 4px; }
 #modalDragProgramado .drag-fecha-wrap.visible { display: block; animation: slideDownPrio .2s ease; }
-#modalDragProgramado .drag-fecha-wrap label {
-    display: block;
-    font-size: 10.5pt;
-    color: #475569;
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-#modalDragProgramado .drag-fecha-wrap input {
-    width: 100%;
-    padding: 12px 14px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 9px;
-    font-size: 12pt;
-    font-family: inherit;
-    color: var(--rtp-negro);
-    box-sizing: border-box;
-}
-#modalDragProgramado .drag-fecha-wrap input:focus {
-    outline: none;
-    border-color: #F08217;
-    box-shadow: 0 0 0 3px rgba(240,130,23,.18);
-}
-#modalDragProgramado .drag-fecha-hint {
-    font-size: 9.5pt;
-    color: #94a3b8;
-    margin-top: 6px;
-    line-height: 1.4;
-}
-#modalDragProgramado .drag-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalDragProgramado .drag-fecha-wrap label { display: block; font-size: 10.5pt; color: #475569; font-weight: 600; margin-bottom: 8px; }
+#modalDragProgramado .drag-fecha-wrap input { width: 100%; padding: 12px 14px; border: 1.5px solid #e2e8f0; border-radius: 9px; font-size: 12pt; font-family: inherit; color: var(--rtp-negro); box-sizing: border-box; }
+#modalDragProgramado .drag-fecha-wrap input:focus { outline: none; border-color: #F08217; box-shadow: 0 0 0 3px rgba(240,130,23,.18); }
+#modalDragProgramado .drag-fecha-hint { font-size: 9.5pt; color: #94a3b8; margin-top: 6px; line-height: 1.4; }
+#modalDragProgramado .drag-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalDragProgramado .drag-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalDragProgramado .btn-confirmar-programar {
-    background: #F08217 !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalDragProgramado .btn-confirmar-programar:hover {
-    background: #d97412 !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(240,130,23,.4);
-}
-#modalDragProgramado .btn-confirmar-programar:disabled {
-    background: #f1f5f9 !important;
-    color: #94a3b8 !important;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-}
+#modalDragProgramado .btn-confirmar-programar { background: #F08217 !important; color: #fff !important; border: none !important; }
+#modalDragProgramado .btn-confirmar-programar:hover { background: #d97412 !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(240,130,23,.4); }
+#modalDragProgramado .btn-confirmar-programar:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
 
-/* DRAG → BLOQUEADO */
-#modalDragBloqueado .modal-content {
-    max-width: 520px;
-    border-top: 5px solid #E5074C;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalDragBloqueado h2 {
-    color: #E5074C;
-    font-size: 16pt;
-    margin: 0 0 8px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalDragBloqueado .drag-sub {
-    color: #991b1b;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #fde8ec;
-    border-left: 4px solid #E5074C;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+#modalDragBloqueado .modal-content { max-width: 520px; border-top: 5px solid #E5074C; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalDragBloqueado h2 { color: #E5074C; font-size: 16pt; margin: 0 0 8px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalDragBloqueado .drag-sub { color: #991b1b; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #fde8ec; border-left: 4px solid #E5074C; border-radius: 10px; padding: 14px 16px; }
 #modalDragBloqueado .drag-sub b { color: #E5074C; }
-#modalDragBloqueado .drag-motivo-wrap {
-    display: none;
-    margin-top: 6px;
-}
+#modalDragBloqueado .drag-motivo-wrap { display: none; margin-top: 6px; }
 #modalDragBloqueado .drag-motivo-wrap.visible { display: block; animation: slideDownPrio .2s ease; }
-#modalDragBloqueado .drag-motivo-wrap label {
-    display: block;
-    font-size: 10.5pt;
-    color: #475569;
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-#modalDragBloqueado textarea {
-    width: 100%;
-    padding: 12px 14px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 9px;
-    font-size: 11pt;
-    font-family: inherit;
-    min-height: 90px;
-    resize: vertical;
-    box-sizing: border-box;
-    color: var(--rtp-negro);
-}
-#modalDragBloqueado textarea:focus {
-    outline: none;
-    border-color: #E5074C;
-    box-shadow: 0 0 0 3px rgba(229,7,76,.18);
-}
-#modalDragBloqueado .drag-motivo-error {
-    display: none;
-    background: #fde8ec;
-    color: #991b1b;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 10pt;
-    margin-top: 10px;
-    border-left: 4px solid #E5074C;
-}
+#modalDragBloqueado .drag-motivo-wrap label { display: block; font-size: 10.5pt; color: #475569; font-weight: 600; margin-bottom: 8px; }
+#modalDragBloqueado textarea { width: 100%; padding: 12px 14px; border: 1.5px solid #e2e8f0; border-radius: 9px; font-size: 11pt; font-family: inherit; min-height: 90px; resize: vertical; box-sizing: border-box; color: var(--rtp-negro); }
+#modalDragBloqueado textarea:focus { outline: none; border-color: #E5074C; box-shadow: 0 0 0 3px rgba(229,7,76,.18); }
+#modalDragBloqueado .drag-motivo-error { display: none; background: #fde8ec; color: #991b1b; padding: 10px 14px; border-radius: 8px; font-size: 10pt; margin-top: 10px; border-left: 4px solid #E5074C; }
 #modalDragBloqueado .drag-motivo-error.visible { display: block; }
-#modalDragBloqueado .drag-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalDragBloqueado .drag-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalDragBloqueado .drag-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalDragBloqueado .btn-si-bloquear {
-    background: #E5074C !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalDragBloqueado .btn-si-bloquear:hover {
-    background: #b8063c !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(229,7,76,.45);
-}
-#modalDragBloqueado .btn-confirmar-bloqueo {
-    background: #E5074C !important;
-    color: #fff !important;
-    border: none !important;
-    display: none;
-}
+#modalDragBloqueado .btn-si-bloquear { background: #E5074C !important; color: #fff !important; border: none !important; }
+#modalDragBloqueado .btn-si-bloquear:hover { background: #b8063c !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(229,7,76,.45); }
+#modalDragBloqueado .btn-confirmar-bloqueo { background: #E5074C !important; color: #fff !important; border: none !important; display: none; }
 #modalDragBloqueado .btn-confirmar-bloqueo.visible { display: inline-flex; align-items: center; justify-content: center; }
-#modalDragBloqueado .btn-confirmar-bloqueo:hover {
-    background: #b8063c !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(229,7,76,.45);
-}
+#modalDragBloqueado .btn-confirmar-bloqueo:hover { background: #b8063c !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(229,7,76,.45); }
 
-/* MODAL: DESBLOQUEAR PROYECTO (drag desde bloqueado) */
-#modalAperturarProyecto .modal-content {
-    max-width: 520px;
-    border-top: 5px solid #E5074C;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalAperturarProyecto h2 {
-    color: #E5074C;
-    font-size: 16pt;
-    margin: 0 0 8px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalAperturarProyecto .apertura-sub {
-    color: #991b1b;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #fde8ec;
-    border-left: 4px solid #E5074C;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+#modalAperturarProyecto .modal-content { max-width: 520px; border-top: 5px solid #E5074C; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalAperturarProyecto h2 { color: #E5074C; font-size: 16pt; margin: 0 0 8px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalAperturarProyecto .apertura-sub { color: #991b1b; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #fde8ec; border-left: 4px solid #E5074C; border-radius: 10px; padding: 14px 16px; }
 #modalAperturarProyecto .apertura-sub b { color: #E5074C; }
-#modalAperturarProyecto .apertura-countdown-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    width: 100%;
-    padding: 13px 18px;
-    border-radius: 10px;
-    border: none;
-    font-family: inherit;
-    font-size: 11pt;
-    font-weight: 700;
-    background: #e2e8f0;
-    color: #94a3b8;
-    cursor: not-allowed;
-    transition: all .25s ease;
-    margin-bottom: 14px;
-}
-#modalAperturarProyecto .apertura-countdown-btn.ready {
-    background: #E5074C;
-    color: #fff;
-    cursor: pointer;
-    box-shadow: 0 6px 16px rgba(229,7,76,.4);
-}
-#modalAperturarProyecto .apertura-countdown-btn.ready:hover {
-    background: #b8063c;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(229,7,76,.55);
-}
-#modalAperturarProyecto .apertura-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalAperturarProyecto .apertura-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalAperturarProyecto .apertura-countdown-btn.ready { background: #E5074C; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(229,7,76,.4); }
+#modalAperturarProyecto .apertura-countdown-btn.ready:hover { background: #b8063c; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(229,7,76,.55); }
+#modalAperturarProyecto .apertura-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalAperturarProyecto .apertura-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalAperturarProyecto .btn-confirmar-aperturar {
-    background: #E5074C !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalAperturarProyecto .btn-confirmar-aperturar:hover {
-    background: #b8063c !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(229,7,76,.45);
-}
-#modalAperturarProyecto .btn-confirmar-aperturar:disabled {
-    background: #f1f5f9 !important;
-    color: #94a3b8 !important;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
+#modalAperturarProyecto .btn-confirmar-aperturar { background: #E5074C !important; color: #fff !important; border: none !important; }
+#modalAperturarProyecto .btn-confirmar-aperturar:hover { background: #b8063c !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(229,7,76,.45); }
+#modalAperturarProyecto .btn-confirmar-aperturar:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
+
+#modalFinalizarProyecto .modal-content { max-width: 540px; border-top: 5px solid #027a35; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalFinalizarProyecto h2 { color: #027a35; font-size: 16pt; margin: 0 0 6px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalFinalizarProyecto .finalizar-sub { color: #065f46; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #f0faf1; border-left: 4px solid #027a35; border-radius: 10px; padding: 14px 16px; }
+#modalFinalizarProyecto .finalizar-sub b { color: #027a35; }
+#finalizarResumen ul { list-style: disc; }
+#finalizarResumen li { margin: 3px 0; }
+#modalFinalizarProyecto .finalizar-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalFinalizarProyecto .finalizar-countdown-btn.ready { background: #027a35; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(2,122,53,.4); }
+#modalFinalizarProyecto .finalizar-countdown-btn.ready:hover { background: #016028; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(2,122,53,.55); }
+#modalFinalizarProyecto .finalizar-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
+#modalFinalizarProyecto .finalizar-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
+#modalFinalizarProyecto .btn-confirmar-finalizar { background: #027a35 !important; color: #fff !important; border: none !important; }
+#modalFinalizarProyecto .btn-confirmar-finalizar:hover { background: #016028 !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(2,122,53,.4); }
+#modalFinalizarProyecto .btn-confirmar-finalizar:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
+
+@keyframes slideDownPrio {
+    from { opacity: 0; transform: translateY(-8px); }
+    to   { opacity: 1; transform: translateY(0); }
 }
 </style>
 
-<!-- ============ MODAL: EQUIPO DEL PROYECTO ============ -->
+<!-- ============ MODALES ============ -->
 <div id="modalEquipo" class="modal hidden" style="z-index:3100;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalEquipo()">×</span>
@@ -1787,7 +1425,6 @@ function renderArchivedRow($p) {
     </div>
 </div>
 
-<!-- ============ MODAL: RESUMEN DE USUARIO ============ -->
 <div id="modalResumenUsuario" class="modal hidden" style="z-index:3400;">
     <div class="modal-content">
         <span class="close" onclick="cerrarResumenUsuario()">×</span>
@@ -1795,12 +1432,10 @@ function renderArchivedRow($p) {
     </div>
 </div>
 
-<!-- ============ MODAL: DETALLE DE ACTIVIDAD ============ -->
 <div id="modalDetalleActividad" class="modal-actividad hidden" style="z-index:5500;">
     <div class="actividad-content" id="actividadContent"></div>
 </div>
 
-<!-- ============ MODAL: DRAG → PROGRAMADO ============ -->
 <div id="modalDragProgramado" class="modal hidden" style="z-index:4500;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalDragProgramado()">×</span>
@@ -1828,7 +1463,6 @@ function renderArchivedRow($p) {
     </div>
 </div>
 
-<!-- ============ MODAL: DRAG → BLOQUEADO ============ -->
 <div id="modalDragBloqueado" class="modal hidden" style="z-index:4500;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalDragBloqueado()">×</span>
@@ -1850,14 +1484,11 @@ function renderArchivedRow($p) {
     </div>
 </div>
 
-<!-- ============ MODAL: DESBLOQUEAR PROYECTO (drag desde bloqueado) ============ -->
 <div id="modalAperturarProyecto" class="modal hidden" style="z-index:4600;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalAperturarProyecto()">×</span>
         <h2 id="modalAperturarTitulo">⚡ Aperturar proyecto</h2>
-        <div class="apertura-sub" id="modalAperturarSub">
-            <!-- El texto se inyecta con JS -->
-        </div>
+        <div class="apertura-sub" id="modalAperturarSub"></div>
         <button type="button" id="btnCountdownAperturar" class="apertura-countdown-btn" disabled onclick="confirmarAperturarProyecto()">
             <span id="countdownAperturarTexto">Espera 5s...</span>
         </button>
@@ -1868,6 +1499,25 @@ function renderArchivedRow($p) {
     </div>
 </div>
 
+<div id="modalFinalizarProyecto" class="modal hidden" style="z-index:4700;">
+    <div class="modal-content">
+        <span class="close" onclick="cerrarModalFinalizarProyecto()">×</span>
+        <h2>✅ Finalizar proyecto</h2>
+        <div class="finalizar-sub">
+            ¿Seguro que quieres marcar como <b>finalizado</b> este proyecto?
+            <div id="finalizarResumen" style="margin-top:10px; font-size:10pt;"></div>
+        </div>
+        <button type="button" id="btnCountdownFinalizar" class="finalizar-countdown-btn" disabled onclick="mostrarBotonFinalizar()">
+            <span id="countdownFinalizarTexto">Espera 5s...</span>
+        </button>
+        <div class="finalizar-acciones">
+            <button class="btn btn-outline" onclick="cerrarModalFinalizarProyecto()">← Cancelar</button>
+            <button class="btn btn-confirmar-finalizar" id="btnConfirmarFinalizar" disabled onclick="confirmarFinalizarProyecto()">✅ Sí, colocar como finalizado</button>
+        </div>
+    </div>
+</div>
+
+<!-- ================= SCRIPT ================= -->
 <script>
 // ============================================================
 // ✅ TOAST
@@ -2349,11 +1999,11 @@ document.addEventListener('keydown', e => {
             cerrarModalDragProgramado();
             cerrarModalDragBloqueado();
             cerrarModalAperturarProyecto();
+            cerrarModalFinalizarProyecto();
         }
     }
 });
 
-// Cerrar modales al clic fuera
 (function() {
     const m1 = document.getElementById('modalResumenUsuario');
     if (m1) m1.addEventListener('click', function(e) { if (e.target === this) cerrarResumenUsuario(); });
@@ -2367,6 +2017,8 @@ document.addEventListener('keydown', e => {
     if (m5) m5.addEventListener('click', function(e) { if (e.target === this) cerrarModalDragBloqueado(); });
     const m6 = document.getElementById('modalAperturarProyecto');
     if (m6) m6.addEventListener('click', function(e) { if (e.target === this) cerrarModalAperturarProyecto(); });
+    const m7 = document.getElementById('modalFinalizarProyecto');
+    if (m7) m7.addEventListener('click', function(e) { if (e.target === this) cerrarModalFinalizarProyecto(); });
 })();
 
 // ============================================================
@@ -2381,7 +2033,122 @@ let APERTURAR_COLUMNA_DESTINO = null;
 let APERTURAR_ESTADO_ANTERIOR = null;
 let COUNTDOWN_APERTURAR_INTERVAL = null;
 
-// ---- PROGRAMAR ----
+let PROYECTO_FINALIZAR_ID = null;
+let COUNTDOWN_FINALIZAR_INTERVAL = null;
+
+function abrirModalFinalizarProyecto(idProyecto) {
+    PROYECTO_FINALIZAR_ID = idProyecto;
+
+    const resumen = (window.RESUMEN_ACTS_PROYECTO && window.RESUMEN_ACTS_PROYECTO[idProyecto]) || {
+        total: 0, por_hacer: 0, en_curso: 0, en_revision: 0, programado: 0, bloqueado: 0, completada: 0
+    };
+
+    const pendientes = [];
+    if (resumen.por_hacer > 0)   pendientes.push(`${resumen.por_hacer} en Por hacer`);
+    if (resumen.en_curso > 0)    pendientes.push(`${resumen.en_curso} en En curso`);
+    if (resumen.en_revision > 0) pendientes.push(`${resumen.en_revision} en En revisión`);
+    if (resumen.programado > 0)  pendientes.push(`${resumen.programado} programada${resumen.programado === 1 ? '' : 's'}`);
+    if (resumen.bloqueado > 0)   pendientes.push(`${resumen.bloqueado} bloqueada${resumen.bloqueado === 1 ? '' : 's'}`);
+
+    const textoResumen = document.getElementById('finalizarResumen');
+    if (resumen.total === 0) {
+        textoResumen.innerHTML = `<span style="color:#64748b;">Este proyecto no tiene actividades registradas.</span>`;
+    } else if (pendientes.length === 0) {
+        textoResumen.innerHTML = `<span style="color:#027a35; font-weight:700;">✅ Todas las actividades (${resumen.completada}) están completadas.</span>`;
+    } else {
+        textoResumen.innerHTML = `
+            Este proyecto cuenta con <b>${resumen.total}</b> actividad${resumen.total === 1 ? '' : 'es'}:
+            <ul style="margin:8px 0 0 18px; padding:0;">
+                ${pendientes.map(p => `<li>${p}</li>`).join('')}
+            </ul>
+        `;
+    }
+
+    const btn = document.getElementById('btnCountdownFinalizar');
+    const txt = document.getElementById('countdownFinalizarTexto');
+    const btnConfirm = document.getElementById('btnConfirmarFinalizar');
+    btn.disabled = true;
+    btn.classList.remove('ready');
+    btnConfirm.disabled = true;
+    txt.textContent = 'Espera 5s...';
+
+    if (COUNTDOWN_FINALIZAR_INTERVAL) {
+        clearInterval(COUNTDOWN_FINALIZAR_INTERVAL);
+        COUNTDOWN_FINALIZAR_INTERVAL = null;
+    }
+
+    document.getElementById('modalFinalizarProyecto').classList.remove('hidden');
+
+    let segundos = 5;
+    COUNTDOWN_FINALIZAR_INTERVAL = setInterval(() => {
+        segundos--;
+        if (segundos > 0) {
+            txt.textContent = 'Espera ' + segundos + 's...';
+        } else {
+            clearInterval(COUNTDOWN_FINALIZAR_INTERVAL);
+            COUNTDOWN_FINALIZAR_INTERVAL = null;
+            txt.textContent = '✅ Ya puedes confirmar';
+            btn.disabled = false;
+            btn.classList.add('ready');
+            btnConfirm.disabled = false;
+        }
+    }, 1000);
+}
+
+function mostrarBotonFinalizar() {}
+
+function cerrarModalFinalizarProyecto() {
+    if (COUNTDOWN_FINALIZAR_INTERVAL) {
+        clearInterval(COUNTDOWN_FINALIZAR_INTERVAL);
+        COUNTDOWN_FINALIZAR_INTERVAL = null;
+    }
+    document.getElementById('modalFinalizarProyecto').classList.add('hidden');
+    PROYECTO_FINALIZAR_ID = null;
+}
+
+async function confirmarFinalizarProyecto() {
+    const idProyecto = PROYECTO_FINALIZAR_ID;
+    if (!idProyecto) return;
+
+    const btn = document.getElementById('btnConfirmarFinalizar');
+    btn.disabled = true;
+    btn.textContent = '⏳ Finalizando...';
+
+    try {
+        const res = await fetch('api/update_project_order.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                id_proyecto: idProyecto,
+                columna_manual: 'finalizado',
+                orden: 0
+            })
+        });
+        const json = await res.json();
+        if (json.error) {
+            alert('Error: ' + json.error);
+            btn.disabled = false;
+            btn.textContent = '✅ Sí, colocar como finalizado';
+            return;
+        }
+
+        PROYECTO_FINALIZAR_ID = null;
+        document.getElementById('modalFinalizarProyecto').classList.add('hidden');
+
+        try {
+            sessionStorage.setItem('rtp_toast_pending', JSON.stringify({
+                mensaje: '✅ Proyecto finalizado correctamente.',
+                icono: '✅'
+            }));
+        } catch (e) {}
+        setTimeout(() => location.reload(), 700);
+    } catch (e) {
+        alert('Error de red: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = '✅ Sí, colocar como finalizado';
+    }
+}
+
 function abrirModalDragProgramado(idProyecto) {
     DRAG_PROYECTO_PROGRAMAR = idProyecto;
     const btn = document.getElementById('btnCountdownProgramar');
@@ -2493,7 +2260,6 @@ async function guardarProgramacionDrag() {
     }
 }
 
-// ---- BLOQUEAR ----
 function abrirModalDragBloqueado(idProyecto) {
     DRAG_PROYECTO_BLOQUEAR = idProyecto;
     document.getElementById('motivoDragBloqueo').value = '';
@@ -2566,7 +2332,6 @@ async function guardarBloqueoDrag() {
     }
 }
 
-// ---- DESBLOQUEAR (arrastrar desde bloqueado) ----
 function abrirModalAperturarProyecto(idProyecto, columnaDestino, estadoAnterior) {
     APERTURAR_PROYECTO_ID = idProyecto;
     APERTURAR_COLUMNA_DESTINO = columnaDestino;
@@ -2580,7 +2345,6 @@ function abrirModalAperturarProyecto(idProyecto, columnaDestino, estadoAnterior)
     const nombreColumna = (ESTADO_LABELS[columnaDestino] || columnaDestino);
 
     if (estadoAnterior === 'programado') {
-        // ESTILOS PARA APERTURAR (AZUL)
         modalContent.style.borderTop = '5px solid #266cb4';
         titulo.textContent = '⚡ Aperturar proyecto';
         titulo.style.color = '#266cb4';
@@ -2594,7 +2358,6 @@ function abrirModalAperturarProyecto(idProyecto, columnaDestino, estadoAnterior)
         btnConfirmar.innerHTML = '✅ Sí, aperturar ahora mismo';
         
     } else {
-        // ESTILOS PARA DESBLOQUEAR (ROJO)
         modalContent.style.borderTop = '5px solid #E5074C';
         titulo.textContent = '🔓 Desbloquear proyecto';
         titulo.style.color = '#E5074C';
@@ -2823,31 +2586,26 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    // ============================================================
-    // ✅ FIX CRÍTICO: onMouseUp corregido
-    // Captura contenedorDest y refCard ANTES de eliminar el placeholder
-    // ============================================================
     function onMouseUp(e) {
         if (!ARRASTRANDO) return;
         window.removeEventListener('mousemove', onMouseMove);
 
         let colFinal = null;
         let contenedorDest = null;
-        let refCard = null; // Nodo antes del cual insertar
+        let refCard = null;
 
-        // Capturamos TODO antes de tocar el DOM
         if (placeholder && placeholder.parentNode) {
             contenedorDest = placeholder.closest('.board-cards');
             if (contenedorDest) {
                 colFinal = contenedorDest.dataset.col;
             }
-            refCard = placeholder.nextElementSibling; // puede ser null (append al final)
+            refCard = placeholder.nextElementSibling;
         }
 
         const colOrigen = dragCard ? (dragCard.closest('.board-cards') ? dragCard.closest('.board-cards').dataset.col : null) : null;
         const idCard = dragCard ? parseInt(dragCard.dataset.id, 10) : null;
+        const dragCardElGuardado = dragCard;
 
-        // Limpieza visual
         if (ghostCard && ghostCard.parentNode) ghostCard.parentNode.removeChild(ghostCard);
         if (placeholder && placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
         if (dragCard) dragCard.classList.remove('drag-origin');
@@ -2855,12 +2613,11 @@ document.addEventListener('DOMContentLoaded', function() {
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
 
-        if (!dragCard || !colFinal || !contenedorDest || !idCard) {
+        if (!dragCardElGuardado || !colFinal || !contenedorDest || !idCard) {
             dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
             return;
         }
 
-        // ===== REGLAS DE NEGOCIO =====
         if (colFinal === 'programado' && colOrigen !== 'programado') {
             dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
             setTimeout(() => abrirModalDragProgramado(idCard), 100);
@@ -2882,7 +2639,12 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
 
-        // ===== Movimiento normal =====
+        if (colFinal === 'finalizado' && colOrigen !== 'finalizado') {
+            dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
+            setTimeout(() => abrirModalFinalizarProyecto(idCard), 100);
+            return;
+        }
+
         if (colOrigen && colOrigen !== colFinal) {
             const headerOrigen = document.querySelector(`.board-column[data-col="${colOrigen}"] .board-count`);
             if (headerOrigen) {
@@ -2899,19 +2661,18 @@ document.addEventListener('DOMContentLoaded', function() {
             actualizarLeyendaSuperior();
         }
 
-        // Insertar usando refCard capturado ANTES de eliminar el placeholder
         if (refCard && refCard.parentNode === contenedorDest) {
-            contenedorDest.insertBefore(dragCard, refCard);
+            contenedorDest.insertBefore(dragCardElGuardado, refCard);
         } else {
-            contenedorDest.appendChild(dragCard);
+            contenedorDest.appendChild(dragCardElGuardado);
         }
 
-        dragCard.classList.remove('drop-success');
-        void dragCard.offsetWidth;
-        dragCard.classList.add('drop-success');
-        setTimeout(() => dragCard.classList.remove('drop-success'), 950);
+        dragCardElGuardado.classList.remove('drop-success');
+        void dragCardElGuardado.offsetWidth;
+        dragCardElGuardado.classList.add('drop-success');
+        setTimeout(() => dragCardElGuardado.classList.remove('drop-success'), 950);
 
-        const idx = [...contenedorDest.querySelectorAll('.project-card:not(.hidden)')].indexOf(dragCard);
+        const idx = [...contenedorDest.querySelectorAll('.project-card:not(.hidden)')].indexOf(dragCardElGuardado);
 
         fetch('api/update_project_order.php', {
             method: 'POST',
@@ -2953,10 +2714,6 @@ document.addEventListener('DOMContentLoaded', function() {
 
         leyenda.innerHTML = `<b>${totalFinalizados}</b> proyectos finalizados, <b>${totalSinFinalizar}</b> sin finalizar`;
     }
-
-    document.addEventListener('click', (e) => {
-        // Sin menú mover, no hay nada que cerrar aquí
-    });
 });
 </script>
 </body>

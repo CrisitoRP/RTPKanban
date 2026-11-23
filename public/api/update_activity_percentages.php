@@ -53,6 +53,9 @@ try {
         ['total' => $total, 'cantidad' => $cantidad_cambios]
     );
 
+    // ✅ NUEVO: recalcular % de avance del proyecto
+    recalcular_avance_proyecto($id_proyecto);
+
     json_response(['ok' => true, 'total' => $total]);
 } catch (Exception $e) {
     db()->rollBack();

@@ -32,13 +32,15 @@ if (!can_access_project($user, $id_proyecto)) {
 }
 
 $stmt = db()->prepare("
-    SELECT a.*, u.nombre_completo AS asignado_nombre
+    SELECT a.*, u.nombre_completo AS asignado_nombre,
+           (SELECT COUNT(*) FROM gestion_actividades_responsables ar 
+            WHERE ar.id_actividad = a.id_actividad AND ar.id_usuario = ?) AS es_responsable_tarjeta
     FROM gestion_actividades a
     LEFT JOIN gestion_usuarios u ON u.id_usuario = a.asignado_a
     WHERE a.id_proyecto = ? AND a.archivada = FALSE AND a.eliminada = FALSE
     ORDER BY a.posicion, a.creado_en
 ");
-$stmt->execute([$id_proyecto]);
+$stmt->execute([$user['id_usuario'], $id_proyecto]);
 $actividades = $stmt->fetchAll();
 
 foreach ($actividades as &$act) {
@@ -130,7 +132,7 @@ if ($proyecto_archivado) {
     $etapa_codigo='en_curso'; $etapa_label='En curso'; $etapa_color='#266cb4';
 }
 
-$puede_cambiar_etapa = ($user['rol'] === 'administrador' || $user['rol'] === 'responsable') && $proyecto_operativo;
+// ✅ ELIMINADO: $puede_cambiar_etapa (ya no se usa, la etapa es siempre estática)
 
 function iniciales($nombre) {
     if (!$nombre) return '?';
@@ -168,11 +170,13 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
             $puede_arrastrar = true;
         } elseif ($user_rol === 'responsable') {
             $estadosPermitidos = ['por_hacer', 'en_curso', 'en_revision'];
-            $puede_arrastrar = in_array($a['estado'], $estadosPermitidos, true);
+            $es_su_responsabilidad = ($a['es_responsable_tarjeta'] > 0) || ($a['asignado_a'] == $_SESSION['id_usuario']);
+            $puede_arrastrar = in_array($a['estado'], $estadosPermitidos, true) && $es_su_responsabilidad;
         }
     }
 
-    $puede_agregar_responsable = ($user_rol === 'administrador' || $user_rol === 'responsable');
+    // ✅ CAMBIO: agregar responsable solo lo puede hacer el admin
+    $puede_agregar_responsable = ($user_rol === 'administrador');
     $miembros_json = htmlspecialchars(json_encode($miembros_proyecto), ENT_QUOTES, 'UTF-8');
     ?>
     <div class="project-card <?= $clase ?>"
@@ -321,21 +325,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 .estado-opcion.activa .check { opacity:1; }
 .estado-opcion:hover { background:#ecf9d9; color:var(--rtp-verde-dark); }
 
-.etapa-selector-wrap { position:relative; display:inline-block; }
-.etapa-selector { display:inline-flex; align-items:center; gap:8px; padding:10px 20px; border-radius:999px; font-weight:700; font-size:13pt; color:#fff; box-shadow:0 4px 12px rgba(0,0,0,.18); text-transform:uppercase; letter-spacing:.5px; white-space:nowrap; cursor:pointer; transition:all .2s ease; border:none; font-family:inherit; }
-.etapa-selector .dot-badge { width:11px; height:11px; border-radius:50%; background:#fff; opacity:.85; flex-shrink:0; }
-.etapa-selector .etapa-hover-hint { display:none; font-size:9pt; opacity:.9; margin-left:4px; }
-.etapa-selector.editable:hover { background:#78BE20 !important; transform:translateY(-2px); box-shadow:0 8px 20px rgba(120,190,32,.45); }
-.etapa-selector.editable:hover .etapa-hover-hint { display:inline; }
-
-.etapa-menu { position:absolute; top:calc(100% + 8px); right:0; background:#fff; border-radius:12px; box-shadow:0 12px 34px rgba(0,0,0,.18); padding:6px; min-width:200px; z-index:650; display:none; border-top:3px solid var(--rtp-verde); animation:slideDownPrio .15s ease; }
-.etapa-menu.open { display:block; }
-.etapa-opcion { display:flex; align-items:center; gap:10px; padding:11px 14px; border-radius:8px; cursor:pointer; font-size:10.5pt; font-weight:600; color:var(--rtp-gris); transition:all .15s ease; user-select:none; }
-.etapa-opcion .opcion-dot { width:11px; height:11px; border-radius:50%; flex-shrink:0; }
-.etapa-opcion .check { margin-left:auto; opacity:0; font-weight:700; }
-.etapa-opcion.activa .check { opacity:1; }
-.etapa-opcion:hover { background:#ecf9d9; color:var(--rtp-verde-dark); }
-
+/* Etapa estática (badge) */
 .badge-etapa { display:inline-flex; align-items:center; gap:8px; padding:10px 20px; border-radius:999px; font-weight:700; font-size:13pt; color:#fff; box-shadow:0 4px 12px rgba(0,0,0,.18); text-transform:uppercase; letter-spacing:.5px; white-space:nowrap; }
 .badge-etapa .dot-badge { width:11px; height:11px; border-radius:50%; background:#fff; opacity:.85; flex-shrink:0; }
 .project-header-status { display:flex; flex-direction:column; align-items:flex-end; gap:16px; flex-shrink:0; }
@@ -416,19 +406,20 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
     background: #f8fafc;
     border-radius: 12px;
     padding: 14px;
-    height: 700px;
     display: flex;
     flex-direction: column;
     border: 1px solid transparent;
     transition: box-shadow .3s cubic-bezier(0.22, 1, 0.36, 1), background .3s ease, border-color .3s ease;
+    /* ✅ Sin height fija: crece según contenido y se iguala con las demás por align-items:stretch del grid */
+    height: auto;
+    min-height: 0;
 }
 .kanban-col .board-cards-task {
-    flex: 1;
-    overflow-y: auto;
-    padding-right: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 40px;
 }
-.kanban-col .board-cards-task::-webkit-scrollbar { width: 5px; }
-.kanban-col .board-cards-task::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
 
 .kanban-col[data-col="programado"],
 .kanban-col[data-col="bloqueado"] {
@@ -530,7 +521,6 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
     position: relative; font-size: 8pt; font-weight: 700; color: var(--rtp-verde-dark); z-index: 1;
 }
 
-/* FECHAS EN LA TARJETA (igual que projects.php) */
 .project-card-dates {
     display: flex;
     flex-wrap: wrap;
@@ -689,6 +679,34 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 }
 @keyframes placeholderGlowTask { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
 @keyframes placeholderShimmerTask { 0% { left: -60%; } 55% { left: 120%; } 100% { left: 120%; } }
+
+/* ============================================================
+   ANIMACIÓN DROP-SUCCESS (rebote/respiración al soltar tarjeta)
+   ============================================================ */
+.project-card.drop-success {
+    animation: dropSuccess .9s cubic-bezier(0.34, 1.56, 0.64, 1);
+    border-color: var(--rtp-verde) !important;
+    z-index: 10;
+}
+@keyframes dropSuccess {
+    0% {
+        background: #ecf9d9;
+        box-shadow: 0 0 0 8px rgba(120, 190, 32, 0.7), 0 0 48px rgba(120, 190, 32, 0.9);
+        transform: scale(1.06);
+    }
+    35% {
+        background: #f4ffdf;
+        box-shadow: 0 0 0 4px rgba(120, 190, 32, 0.4), 0 0 24px rgba(120, 190, 32, 0.5);
+        transform: scale(0.98);
+    }
+    55% { transform: scale(1.02); }
+    75% { transform: scale(0.995); }
+    100% {
+        background: white;
+        box-shadow: 0 0 0 0 rgba(120, 190, 32, 0), 0 0 0 rgba(120, 190, 32, 0);
+        transform: scale(1);
+    }
+}
 
 .members-card { background:#fff; border-radius:12px; padding:20px 24px; box-shadow:0 2px 8px rgba(0,0,0,.05); margin-top:20px; }
 .members-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
@@ -1535,38 +1553,10 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
             </div>
 
             <div class="project-header-status">
-                <div class="etapa-selector-wrap">
-                    <?php if ($puede_cambiar_etapa): ?>
-                        <button class="etapa-selector editable" style="background: <?= $etapa_color ?>;" onclick="toggleEtapaMenu(event)" title="Cambiar estado del proyecto">
-                            <span class="dot-badge"></span>
-                            <span id="etapaLabelActual"><?= $etapa_label ?></span>
-                            <span class="etapa-hover-hint">✏️ Cambiar</span>
-                        </button>
-                        <div class="etapa-menu" id="etapaMenu">
-                            <?php
-                            $etapas_menu = [
-                                ['codigo' => 'sin_iniciar', 'label' => 'Sin iniciar', 'color' => '#94a3b8', 'icon' => '⏸️'],
-                                ['codigo' => 'en_curso',    'label' => 'En curso',    'color' => '#266cb4', 'icon' => '🔄'],
-                                ['codigo' => 'en_revision', 'label' => 'En revisión', 'color' => '#FDC60A', 'icon' => '⏳'],
-                                ['codigo' => 'programado',  'label' => 'Programado',  'color' => '#F08217', 'icon' => '⏳'],
-                                ['codigo' => 'finalizado',  'label' => 'Finalizado',  'color' => '#027a35', 'icon' => '✅'],
-                            ];
-                            foreach ($etapas_menu as $e):
-                                $activa = ($etapa_codigo === $e['codigo']);
-                            ?>
-                                <div class="etapa-opcion <?= $activa ? 'activa' : '' ?>" data-etapa="<?= $e['codigo'] ?>" onclick="cambiarEtapaProyecto('<?= $e['codigo'] ?>', '<?= $e['label'] ?>', event)">
-                                    <span class="opcion-dot" style="background:<?= $e['color'] ?>;"></span>
-                                    <span><?= $e['icon'] ?> <?= $e['label'] ?></span>
-                                    <span class="check">✓</span>
-                                </div>
-                            <?php endforeach; ?>
-                        </div>
-                    <?php else: ?>
-                        <div class="badge-etapa" style="background: <?= $etapa_color ?>;">
-                            <span class="dot-badge"></span>
-                            <?= $etapa_label ?>
-                        </div>
-                    <?php endif; ?>
+                <!-- ✅ Etapa SIEMPRE estática (badge, no botón editable) -->
+                <div class="badge-etapa" style="background: <?= $etapa_color ?>;">
+                    <span class="dot-badge"></span>
+                    <?= $etapa_label ?>
                 </div>
 
                 <div class="project-header-actions">
@@ -1598,10 +1588,10 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         </div>
 
         <div class="info-bar">
-            <?php if ($user['rol'] !== 'visualizador' && $proyecto_operativo): ?>
+            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="btn btn-nueva-actividad" onclick="abrirModalNuevaActividad()">+ Nueva actividad</button>
             <?php endif; ?>
-            <?php if (($user['rol'] === 'administrador' || $user['rol'] === 'responsable') && $proyecto_operativo): ?>
+            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="btn btn-archivar" onclick="archivarProyecto()">📦 Archivar proyecto</button>
             <?php endif; ?>
             <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
@@ -1626,7 +1616,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">Por hacer</span>
                     <span class="count"><?= count($columnas['por_hacer']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="por_hacer" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="por_hacer">
                     <?php foreach ($columnas['por_hacer'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1636,7 +1626,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">En curso</span>
                     <span class="count"><?= count($columnas['en_curso']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="en_curso" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="en_curso">
                     <?php foreach ($columnas['en_curso'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1646,7 +1636,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">En revisión</span>
                     <span class="count"><?= count($columnas['en_revision']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="en_revision" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="en_revision">
                     <?php foreach ($columnas['en_revision'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1656,7 +1646,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">Completada</span>
                     <span class="count"><?= count($columnas['completada']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="completada" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="completada">
                     <?php foreach ($columnas['completada'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1666,7 +1656,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">Programado</span>
                     <span class="count"><?= count($columnas['programado']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="programado" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="programado">
                     <?php foreach ($columnas['programado'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1676,7 +1666,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <span class="title">Bloqueado</span>
                     <span class="count"><?= count($columnas['bloqueado']) ?></span>
                 </div>
-                <div class="board-cards-task" data-col="bloqueado" style="display:flex; flex-direction:column; gap:10px; min-height:40px;">
+                <div class="board-cards-task" data-col="bloqueado">
                     <?php foreach ($columnas['bloqueado'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
                 </div>
             </div>
@@ -1832,8 +1822,8 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         </select>
         <div class="info-roles">
             <b>Permisos por rol:</b><br>
-            • <b>Administrador:</b> crear actividades, fechas, eliminar, invitar, todo.<br>
-            • <b>Responsable:</b> subir archivos y comentar en actividades.<br>
+            • <b>Administrador:</b> crear actividades, fechas, eliminar, invitar, archivar, bloquear, todo.<br>
+            • <b>Responsable:</b> mover actividades (entre por hacer, en curso y en revisión), subir archivos y comentar.<br>
             • <b>Visualizador:</b> solo puede comentar. No modifica nada.
         </div>
         <button class="btn" id="btnEnviarInvitacion" disabled onclick="enviarInvitacion()" style="width:100%;">✉️ Enviar invitación</button>
@@ -2211,6 +2201,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 <script>
 const PROYECTO_ID = <?= (int)$id_proyecto ?>;
 const USER_ROL = '<?= h($user['rol']) ?>';
+const USER_ID = <?= (int)$user['id_usuario'] ?>;
 const PROYECTO_BLOQUEADO = <?= $proyecto_bloqueado ? 'true' : 'false' ?>;
 const PROYECTO_ARCHIVADO = <?= $proyecto_archivado ? 'true' : 'false' ?>;
 const PROYECTO_PROGRAMADO = <?= $proyecto_programado ? 'true' : 'false' ?>;
@@ -2240,6 +2231,7 @@ let ACTIVIDAD_ID_TARJETA_RESP = null;
 let DRAG_ACTIVIDAD_PROGRAMAR = null;
 let DRAG_ACTIVIDAD_BLOQUEAR = null;
 let COUNTDOWN_INTERVAL = null;
+let DRAG_PROYECTO_PROGRAMAR = null;
 
 let APERTURAR_ACTIVIDAD_ID = null;
 let APERTURAR_COLUMNA_DESTINO = null;
@@ -2251,6 +2243,12 @@ const PRIO_LABELS = { baja:'Baja', media:'Media', alta:'Alta', critica:'Crítica
 const ESTADO_COLORS = { por_hacer:'#94a3b8', en_curso:'#266cb4', en_revision:'#FDC60A', programado:'#F08217', completada:'#027a35', bloqueado:'#E5074C' };
 const ESTADO_LABELS = { por_hacer:'Por hacer', en_curso:'En curso', en_revision:'En revisión', programado:'Programado', completada:'Completada', bloqueado:'Bloqueado' };
 const ESTADO_ICONS  = { por_hacer:'📝', en_curso:'🔄', en_revision:'⏳', programado:'⏳', completada:'✅', bloqueado:'🔒' };
+
+/* ============================================================
+   ✅ Estados permitidos en el MODAL de actividad (simplificado)
+   Solo: Por hacer, En curso, En revisión
+   ============================================================ */
+const ESTADOS_MODAL_PERMITIDOS = ['por_hacer', 'en_curso', 'en_revision'];
 
 function cambiarDisponibilidad(modo) {
     MODO_DISPONIBILIDAD = modo;
@@ -2425,30 +2423,10 @@ function mostrarToast(mensaje, icono = '✅') {
     }, 3000);
 }
 
-window.toggleEtapaMenu = function(event) { if (event) event.stopPropagation(); const menu = document.getElementById('etapaMenu'); if (!menu) return; menu.classList.toggle('open'); };
-
-window.cambiarEtapaProyecto = async function(codigo, label, event) {
-    if (event) event.stopPropagation();
-    const menu = document.getElementById('etapaMenu'); if (menu) menu.classList.remove('open');
-    
-    // Si selecciona "Programado", abrimos el modal de programación de proyecto
-    if (codigo === 'programado') {
-        abrirModalDragProgramadoProyecto();
-        return;
-    }
-
-    try {
-        const res = await fetch('api/update_project_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_proyecto: PROYECTO_ID, columna_manual: codigo }) });
-        const json = await res.json();
-        if (json.error) { mostrarMensaje('error', '❌ Error', json.error); return; }
-        const nombreProyecto = <?= json_encode($proyecto['nombre']) ?>;
-        const msj = 'El proyecto "' + nombreProyecto + '" cambió su estado a: ' + label;
-        try { sessionStorage.setItem('rtp_toast_pending', JSON.stringify({ mensaje: msj, icono: '✅' })); } catch (e) {}
-        window.location.href = 'project_detail.php?id=' + PROYECTO_ID;
-    } catch (err) { mostrarMensaje('error', '❌ Error', err.message); }
-};
-
-document.addEventListener('click', () => { const menu = document.getElementById('etapaMenu'); if (menu) menu.classList.remove('open'); });
+/* ============================================================
+   ✅ NOTA: Se eliminaron toggleEtapaMenu() y cambiarEtapaProyecto()
+   La etapa del proyecto ahora es SIEMPRE estática (badge).
+   ============================================================ */
 
 window.filtrarActividades = function() {
     const query = document.getElementById('buscadorActividades').value.toLowerCase().trim();
@@ -2523,6 +2501,13 @@ function toggleEstadoMenu(e) { e.stopPropagation(); const menu = document.getEle
 async function cambiarEstadoActividad(id, nuevoEstado, e) {
     if (e) e.stopPropagation();
     const menu = document.getElementById('estadoMenu'); if (menu) menu.classList.remove('open');
+
+    // ✅ Validación: solo estados permitidos en el modal
+    if (!ESTADOS_MODAL_PERMITIDOS.includes(nuevoEstado)) {
+        mostrarMensaje('error','⛔ Estado no permitido','Solo puedes mover la actividad entre Por hacer, En curso y En revisión desde aquí.');
+        return;
+    }
+
     try {
         const res = await fetch('api/update_activity_status.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: id, estado: nuevoEstado }) });
         const json = await res.json();
@@ -2535,6 +2520,10 @@ async function cambiarEstadoActividad(id, nuevoEstado, e) {
 document.addEventListener('click', () => { const menu = document.getElementById('estadoMenu'); if (menu) menu.classList.remove('open'); });
 
 function abrirModalNuevaActividad() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.');
+        return;
+    }
     if (!PROYECTO_OPERATIVO) {
         let msg = 'No puedes crear actividades en este momento.';
         if (PROYECTO_ARCHIVADO) msg = 'El proyecto está archivado. Desarchívalo para crear actividades.';
@@ -2560,6 +2549,10 @@ function abrirModalNuevaActividad() {
 function cerrarModalActividad() { document.getElementById('modalActividad').classList.add('hidden'); }
 
 async function crearActividad() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.');
+        return;
+    }
     const titulo = document.getElementById('actTitle').value.trim();
     const descripcion = document.getElementById('actDesc').value.trim();
     const fecha_limite = document.getElementById('actFecha').value;
@@ -2618,6 +2611,10 @@ async function guardarPorcentajes() {
 }
 
 function archivarProyecto() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede archivar el proyecto.');
+        return;
+    }
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes archivar un proyecto no operativo.'); return; }
     mostrarConfirmacion('📦 Archivar proyecto','¿Archivar este proyecto? Podrás encontrarlo después en "Proyectos archivados".', async () => {
         const res = await fetch('api/archive_project.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, accion: 'archivar' }) });
@@ -2638,6 +2635,10 @@ function desarchivarProyecto() {
 }
 
 function eliminarProyecto() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede eliminar el proyecto.');
+        return;
+    }
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes eliminar un proyecto no operativo.'); return; }
     mostrarConfirmacion('🗑️ Eliminar proyecto','¿Eliminar este proyecto? Esta acción es definitiva y no se puede deshacer.', async () => {
         const res = await fetch('api/delete_project.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, accion: 'eliminar' }) });
@@ -2700,15 +2701,21 @@ function renderDetalleActividad(data) {
     const proyectoEstaBloqueado = PROYECTO_BLOQUEADO;
     const proyectoEstaArchivado = PROYECTO_ARCHIVADO;
     const proyectoEstaProgramado = PROYECTO_PROGRAMADO;
+    
+    const esSuActividad = (a.responsables && a.responsables.some(r => r.id_usuario == USER_ID)) || (a.asignado_a == USER_ID);
+
+    const puedeEditarPrioridad = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
+    const puedeEditarFechas = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
+    const puedeEditarEstado = (userRol === 'administrador' || (userRol === 'responsable' && esSuActividad)) && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeSubir = (userRol === 'administrador' || userRol === 'responsable') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeComentar = !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeEliminar = userRol === 'administrador' && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeBloquear = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeDesbloquear = userRol === 'administrador' && estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-    const puedeEditarPrioridad = (userRol === 'administrador' || userRol === 'responsable') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-    const puedeAgregarResponsable = (userRol === 'administrador' || userRol === 'responsable') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-    const puedeEditarFechas = (userRol === 'administrador' || userRol === 'responsable') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-    const puedeEditarEstado = (userRol === 'administrador' || userRol === 'responsable') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
+    
+    // ✅ CAMBIO: agregar responsable solo lo puede hacer el admin
+    const puedeAgregarResponsable = (userRol === 'administrador') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
+
     const radius = 35;
     const circumference = 2 * Math.PI * radius;
     const dashValue = (pct / 100) * circumference;
@@ -2775,6 +2782,10 @@ function renderDetalleActividad(data) {
     const fechaInicioHtml = puedeEditarFechas ? `<span class="fecha-editable-actividad" onclick="abrirModalFechaActividad(${a.id_actividad}, 'fecha_inicio', '${a.fecha_inicio || ''}')" title="Modificar fecha de inicio"><span class="fecha-default">📅 ${formatearFecha(a.fecha_inicio)}</span><span class="fecha-hover">✏️ Modificar inicio</span></span>` : `<span>📅 ${formatearFecha(a.fecha_inicio)}</span>`;
     const fechaLimiteHtml = puedeEditarFechas ? `<span class="fecha-editable-actividad" onclick="abrirModalFechaActividad(${a.id_actividad}, 'fecha_limite', '${a.fecha_limite || ''}')" title="Modificar fecha límite"><span class="fecha-default">🏁 ${formatearFecha(a.fecha_limite)}</span><span class="fecha-hover">✏️ Modificar límite</span></span>` : `<span>🏁 ${formatearFecha(a.fecha_limite)}</span>`;
 
+    /* ============================================================
+       ✅ CAMBIO: El menú de estados del modal SOLO muestra:
+       Por hacer, En curso, En revisión
+       ============================================================ */
     let estadoHtml;
     if (puedeEditarEstado) {
         estadoHtml = `
@@ -2787,8 +2798,6 @@ function renderDetalleActividad(data) {
                     <div class="estado-opcion ${a.estado === 'por_hacer' ? 'activa' : ''}" data-estado="por_hacer" onclick="cambiarEstadoActividad(${a.id_actividad}, 'por_hacer', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.por_hacer};"></span><span>📝 Por hacer</span><span class="check">✓</span></div>
                     <div class="estado-opcion ${a.estado === 'en_curso' ? 'activa' : ''}" data-estado="en_curso" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_curso', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_curso};"></span><span>🔄 En curso</span><span class="check">✓</span></div>
                     <div class="estado-opcion ${a.estado === 'en_revision' ? 'activa' : ''}" data-estado="en_revision" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_revision', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_revision};"></span><span>⏳ En revisión</span><span class="check">✓</span></div>
-                    <div class="estado-opcion ${a.estado === 'programado' ? 'activa' : ''}" data-estado="programado" onclick="cambiarEstadoActividad(${a.id_actividad}, 'programado', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.programado};"></span><span>⏳ Programado</span><span class="check">✓</span></div>
-                    <div class="estado-opcion ${a.estado === 'completada' ? 'activa' : ''}" data-estado="completada" onclick="cambiarEstadoActividad(${a.id_actividad}, 'completada', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.completada};"></span><span>✅ Completada</span><span class="check">✓</span></div>
                 </div>
             </div>
         `;
@@ -2931,14 +2940,84 @@ async function confirmarDesbloqueo() {
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '🔓 Desbloquear'; }
 }
 
+/* ============================================================
+   PARCHE: BLOQUEAR PROYECTO con countdown 5s
+   ============================================================ */
 function abrirModalBloquearProyecto() {
-    document.getElementById('motivoBloqueoProyecto').value = '';
-    document.getElementById('errorMotivoProyecto').style.display = 'none';
-    document.getElementById('modalBloquearProyecto').classList.remove('hidden');
-    setTimeout(() => document.getElementById('motivoBloqueoProyecto').focus(), 100);
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede bloquear el proyecto.');
+        return;
+    }
+    if (!PROYECTO_OPERATIVO) {
+        mostrarMensaje('error','⏳','No puedes bloquear el proyecto ahora.');
+        return;
+    }
+
+    const modal = document.getElementById('modalBloquearProyecto');
+    const content = modal.querySelector('.modal-content');
+
+    if (!content.dataset.htmlOriginal) {
+        content.dataset.htmlOriginal = content.innerHTML;
+    }
+
+    content.innerHTML = `
+        <span class="close" onclick="cerrarModalBloquearProyecto()">×</span>
+        <h2 style="color:#E5074C;">🔒 Bloquear proyecto</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Esta acción bloqueará <b>todo el proyecto</b>.</p>
+        <div style="display:flex; flex-direction:column; align-items:center; gap:16px; padding:20px 0;">
+            <div style="font-size:40pt;">🔒</div>
+            <p style="color:#991b1b; font-weight:600; font-size:11pt; text-align:center; line-height:1.5; margin:0;">
+                Por seguridad, espera unos segundos antes de confirmar el bloqueo.
+            </p>
+            <button type="button" id="btnCountdownBloquearProyecto"
+                    style="width:100%; padding:13px 18px; border-radius:10px; border:none; font-family:inherit; font-size:11pt; font-weight:700; background:#e2e8f0; color:#94a3b8; cursor:not-allowed; transition:all .25s ease;"
+                    disabled>
+                Espera 5s...
+            </button>
+        </div>
+        <div style="display:flex; gap:10px; margin-top:8px;">
+            <button class="btn btn-outline" onclick="cerrarModalBloquearProyecto()" style="flex:1;">← Cancelar</button>
+        </div>
+    `;
+
+    modal.classList.remove('hidden');
+
+    let segundos = 5;
+    const btnCd = document.getElementById('btnCountdownBloquearProyecto');
+    if (window._countdownBloqueoProyInterval) {
+        clearInterval(window._countdownBloqueoProyInterval);
+        window._countdownBloqueoProyInterval = null;
+    }
+    window._countdownBloqueoProyInterval = setInterval(() => {
+        segundos--;
+        if (segundos > 0) {
+            btnCd.textContent = `Espera ${segundos}s...`;
+        } else {
+            clearInterval(window._countdownBloqueoProyInterval);
+            window._countdownBloqueoProyInterval = null;
+            content.innerHTML = content.dataset.htmlOriginal;
+            document.getElementById('motivoBloqueoProyecto').value = '';
+            document.getElementById('errorMotivoProyecto').style.display = 'none';
+            setTimeout(() => {
+                const ta = document.getElementById('motivoBloqueoProyecto');
+                if (ta) ta.focus();
+            }, 100);
+        }
+    }, 1000);
 }
 
-function cerrarModalBloquearProyecto() { document.getElementById('modalBloquearProyecto').classList.add('hidden'); }
+function cerrarModalBloquearProyecto() {
+    if (window._countdownBloqueoProyInterval) {
+        clearInterval(window._countdownBloqueoProyInterval);
+        window._countdownBloqueoProyInterval = null;
+    }
+    const modal = document.getElementById('modalBloquearProyecto');
+    const content = modal.querySelector('.modal-content');
+    if (content && content.dataset.htmlOriginal && !content.querySelector('#motivoBloqueoProyecto')) {
+        content.innerHTML = content.dataset.htmlOriginal;
+    }
+    modal.classList.add('hidden');
+}
 
 async function confirmarBloqueoProyecto() {
     const motivo = document.getElementById('motivoBloqueoProyecto').value.trim();
@@ -3015,6 +3094,11 @@ let RESPONSABLE_ID_ACTIVIDAD = null;
 let RESPONSABLE_SELECCIONADO = null;
 
 function abrirModalAgregarResponsable(idActividad) {
+    // ✅ GUARDA: solo admin puede agregar responsables
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
+        return;
+    }
     if (!PROYECTO_OPERATIVO) {
         mostrarMensaje('error', '⏳', 'No puedes agregar responsables ahora.');
         return;
@@ -3111,6 +3195,10 @@ function validarFormResponsable() {
 }
 
 async function agregarResponsable() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
+        return;
+    }
     const rol = document.getElementById('respRolActividad').value;
     if (!RESPONSABLE_SELECCIONADO || !rol || !RESPONSABLE_ID_ACTIVIDAD) return;
 
@@ -3165,6 +3253,10 @@ function validarFormInviteResponsable() {
 }
 
 async function enviarInvitacionResponsable() {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede invitar responsables.');
+        return;
+    }
     const email = document.getElementById('respEmail').value.trim();
     const rol = document.getElementById('respRol').value;
     if (!email || !rol || !RESPONSABLE_ID_ACTIVIDAD) return;
@@ -3207,6 +3299,11 @@ async function enviarInvitacionResponsable() {
 }
 
 function abrirModalAñadirResponsableTarjeta(idActividad, miembrosJson) {
+    // ✅ GUARDA: solo admin puede agregar responsables
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
+        return;
+    }
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes agregar responsables ahora.'); return; }
     ACTIVIDAD_ID_TARJETA_RESP = idActividad;
     let miembros = [];
@@ -3238,6 +3335,10 @@ function abrirModalAñadirResponsableTarjeta(idActividad, miembrosJson) {
 function cerrarModalAñadirResponsableTarjeta() { document.getElementById('modalAñadirResponsableTarjeta').classList.add('hidden'); ACTIVIDAD_ID_TARJETA_RESP = null; }
 
 async function guardarResponsableDesdeTarjeta(idActividad, idUsuario, nombreCompleto) {
+    if (USER_ROL !== 'administrador') {
+        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
+        return;
+    }
     const contenedor = document.getElementById('listaMiembrosTarjeta');
     contenedor.innerHTML = '<div style="text-align:center; color:#94a3b8; padding:20px;">Guardando...</div>';
     try {
@@ -3248,9 +3349,6 @@ async function guardarResponsableDesdeTarjeta(idActividad, idUsuario, nombreComp
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); cerrarModalAñadirResponsableTarjeta(); }
 }
 
-/* ============================================================
-   MODAL: EQUIPO DE LA ACTIVIDAD (para 2+ responsables)
-   ============================================================ */
 function abrirModalEquipoActividad(idActividad, titulo) {
     const lista = window.EQUIPOS_ACTIVIDADES && window.EQUIPOS_ACTIVIDADES[idActividad]
         ? window.EQUIPOS_ACTIVIDADES[idActividad]
@@ -3398,7 +3496,7 @@ function renderResumenUsuario(data) {
             </div>
         </div>
         <div class="resumen-footer">
-            <button class="btn btn-outline" onclick="cerrarResumenUsuario()" style="width:100%; padding:12px; font-weight:700;">← Cerrar resumen</button>
+            <button class="btn btn-outline" onclick="cerrarResumenUsuario()" style="width:100%; padding:12px; font-weight:700; border-radius:8px; border:1px solid #e2e8f0; background:#fff; cursor:pointer; color:#475569; font-family:inherit;">← Cerrar resumen</button>
         </div>
     `;
     document.getElementById('resumenUsuarioBody').innerHTML = html;
@@ -3415,7 +3513,7 @@ function generarListaActs(listaActs) {
         const ic  = ESTADO_ICONS[a.estado] || '📝';
         const fecha = a.fecha_limite ? formatearFecha(a.fecha_limite) : '—';
         return `
-            <div class="resumen-act-item" style="border-left-color:${col};">
+            <div class="resumen-act-item" style="border-left-color:${col};" onclick="abrirDetalleDesdeResumen(${a.id_actividad}, ${PROYECTO_ID})">
                 <div class="resumen-act-info">
                     <div class="resumen-act-title">${escapeHtml(a.titulo)}</div>
                     <div class="resumen-act-meta">
@@ -3460,6 +3558,11 @@ function filtrarResumen(estado, el) {
     listaContenedor.innerHTML = generarListaActs(filtradas);
 }
 
+function abrirDetalleDesdeResumen(idActividad, idProyecto) {
+    cerrarResumenUsuario();
+    setTimeout(() => abrirDetalleActividad(idActividad), 200);
+}
+
 function mostrarMensaje(tipo, titulo, texto, callback) {
     CALLBACK_MENSAJE = callback || null;
     document.getElementById('mensajeIcon').textContent = tipo === 'ok' ? '✅' : (tipo === 'error' ? '❌' : 'ℹ️');
@@ -3480,6 +3583,11 @@ function cargarArchivo(tipo) {
     input.click();
 }
 
+/* ============================================================
+   ✅ AUTO-CAMBIO a "En curso" al subir archivo
+   Si la actividad estaba en "por_hacer", después de subir el
+   archivo se cambia automáticamente a "en_curso".
+   ============================================================ */
 async function subirArchivo(file, tipo) {
     if (!file) return;
     const fd = new FormData();
@@ -3489,9 +3597,36 @@ async function subirArchivo(file, tipo) {
     try {
         const res = await fetch('api/upload_attachment.php', { method:'POST', body: fd });
         const json = await res.json();
-        if (json.error) mostrarMensaje('error','❌ Error', json.error);
-        else abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL);
-    } catch (e) { mostrarMensaje('error','❌ Error', e.message); }
+        if (json.error) {
+            mostrarMensaje('error','❌ Error', json.error);
+            return;
+        }
+
+        // ✅ Auto-cambio a "En curso" si estaba en "Por hacer"
+        const actividadActualEl = document.getElementById('actividad-' + ACTIVIDAD_ID_ACTUAL);
+        const estadoActual = actividadActualEl ? actividadActualEl.dataset.estado : null;
+
+        if (estadoActual === 'por_hacer') {
+            try {
+                await fetch('api/update_activity_status.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' })
+                });
+                if (actividadActualEl) actividadActualEl.dataset.estado = 'en_curso';
+                mostrarToast('✅ Archivo subido. Actividad movida a "En curso" automáticamente.', '✅');
+            } catch (e) {
+                console.warn('No se pudo cambiar el estado automáticamente:', e);
+                mostrarToast('✅ Archivo subido.', '✅');
+            }
+        } else {
+            mostrarToast('✅ Archivo subido correctamente.', '✅');
+        }
+
+        setTimeout(() => abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL), 600);
+    } catch (e) {
+        mostrarMensaje('error','❌ Error', e.message);
+    }
 }
 
 function cargarEnlace() {
@@ -3505,17 +3640,48 @@ function cargarEnlace() {
     setTimeout(() => document.getElementById('inputEnlace').focus(), 100);
 }
 
-function guardarEnlace() {
+async function guardarEnlace() {
     const url = document.getElementById('inputEnlace').value.trim();
     if (!url) { mostrarMensaje('error','⚠️ URL vacía','Escribe un enlace válido.'); return; }
     const fd = new FormData();
     fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL);
     fd.append('tipo', 'enlace');
     fd.append('url', url);
-    fetch('api/upload_attachment.php', { method:'POST', body: fd }).then(r => r.json()).then(json => {
-        if (json.error) mostrarMensaje('error','❌ Error', json.error);
-        else { document.getElementById('modalEnlace').classList.add('hidden'); abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL); }
-    });
+    try {
+        const res = await fetch('api/upload_attachment.php', { method:'POST', body: fd });
+        const json = await res.json();
+        if (json.error) {
+            mostrarMensaje('error','❌ Error', json.error);
+            return;
+        }
+
+        document.getElementById('modalEnlace').classList.add('hidden');
+
+        // ✅ Auto-cambio a "En curso" si estaba en "Por hacer"
+        const actividadActualEl = document.getElementById('actividad-' + ACTIVIDAD_ID_ACTUAL);
+        const estadoActual = actividadActualEl ? actividadActualEl.dataset.estado : null;
+
+        if (estadoActual === 'por_hacer') {
+            try {
+                await fetch('api/update_activity_status.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' })
+                });
+                if (actividadActualEl) actividadActualEl.dataset.estado = 'en_curso';
+                mostrarToast('✅ Enlace guardado. Actividad movida a "En curso" automáticamente.', '✅');
+            } catch (e) {
+                console.warn('No se pudo cambiar el estado automáticamente:', e);
+                mostrarToast('✅ Enlace guardado.', '✅');
+            }
+        } else {
+            mostrarToast('✅ Enlace guardado correctamente.', '✅');
+        }
+
+        setTimeout(() => abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL), 600);
+    } catch (e) {
+        mostrarMensaje('error','❌ Error', e.message);
+    }
 }
 
 async function enviarComentario() {
@@ -3544,19 +3710,87 @@ function eliminarActividad(id) {
     });
 }
 
+/* ============================================================
+   PARCHE: mostrarConfirmacion con countdown 5s
+   ============================================================ */
 function mostrarConfirmacion(titulo, texto, callback) {
     let modal = document.getElementById('modalConfirmar');
     if (!modal) {
-        const html = `<div id="modalConfirmar" class="modal hidden" style="z-index:3500;"><div class="modal-content" style="max-width:480px; text-align:center;"><div style="font-size:40pt; margin-bottom:10px;">⚠️</div><h2 id="confirmarTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Confirmar</h2><p id="confirmarTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p><div style="display:flex; gap:10px;"><button class="btn btn-outline" onclick="cerrarModalConfirmar()" style="flex:1;">← Cancelar</button><button class="btn" id="btnConfirmarSi" style="flex:1; background:#E5074C;">Sí, continuar</button></div></div></div>`;
+        const html = `
+            <div id="modalConfirmar" class="modal hidden" style="z-index:3500;">
+                <div class="modal-content" style="max-width:480px; text-align:center;">
+                    <div style="font-size:40pt; margin-bottom:10px;">⚠️</div>
+                    <h2 id="confirmarTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Confirmar</h2>
+                    <p id="confirmarTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p>
+                    <div style="display:flex; gap:10px;">
+                        <button class="btn btn-outline" id="btnCancelarConfirmar" style="flex:1;">← Cancelar</button>
+                        <button class="btn" id="btnConfirmarSi" style="flex:1; background:#E5074C;">Sí, continuar</button>
+                    </div>
+                </div>
+            </div>`;
         document.body.insertAdjacentHTML('beforeend', html);
+        modal = document.getElementById('modalConfirmar');
     }
+
+    const btnSi = document.getElementById('btnConfirmarSi');
+    const btnCancelar = document.getElementById('btnCancelarConfirmar');
+
+    if (window._countdownConfirmarInterval) {
+        clearInterval(window._countdownConfirmarInterval);
+        window._countdownConfirmarInterval = null;
+    }
+
     document.getElementById('confirmarTitulo').textContent = titulo;
     document.getElementById('confirmarTexto').textContent = texto;
-    document.getElementById('modalConfirmar').classList.remove('hidden');
-    document.getElementById('btnConfirmarSi').onclick = () => { cerrarModalConfirmar(); callback(); };
+    modal.classList.remove('hidden');
+
+    let segundos = 5;
+    btnSi.disabled = true;
+    btnSi.style.opacity = '0.55';
+    btnSi.style.cursor = 'not-allowed';
+    btnSi.textContent = `Espera ${segundos}s...`;
+
+    window._countdownConfirmarInterval = setInterval(() => {
+        segundos--;
+        if (segundos > 0) {
+            btnSi.textContent = `Espera ${segundos}s...`;
+        } else {
+            clearInterval(window._countdownConfirmarInterval);
+            window._countdownConfirmarInterval = null;
+            btnSi.disabled = false;
+            btnSi.style.opacity = '1';
+            btnSi.style.cursor = 'pointer';
+            btnSi.textContent = 'Sí, continuar';
+        }
+    }, 1000);
+
+    btnSi.onclick = () => {
+        if (btnSi.disabled) return;
+        if (window._countdownConfirmarInterval) {
+            clearInterval(window._countdownConfirmarInterval);
+            window._countdownConfirmarInterval = null;
+        }
+        cerrarModalConfirmar();
+        callback();
+    };
+
+    btnCancelar.onclick = () => {
+        if (window._countdownConfirmarInterval) {
+            clearInterval(window._countdownConfirmarInterval);
+            window._countdownConfirmarInterval = null;
+        }
+        cerrarModalConfirmar();
+    };
 }
 
-function cerrarModalConfirmar() { document.getElementById('modalConfirmar').classList.add('hidden'); }
+function cerrarModalConfirmar() {
+    if (window._countdownConfirmarInterval) {
+        clearInterval(window._countdownConfirmarInterval);
+        window._countdownConfirmarInterval = null;
+    }
+    const modal = document.getElementById('modalConfirmar');
+    if (modal) modal.classList.add('hidden');
+}
 
 function escapeHtml(s) { return (s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
 
@@ -3594,6 +3828,7 @@ cerrarAlClicFuera('modalEquipoActividad', cerrarModalEquipoActividad);
 
 function abrirModalDragProgramado(idActividad) {
     DRAG_ACTIVIDAD_PROGRAMAR = idActividad;
+    DRAG_PROYECTO_PROGRAMAR = null;
     const btn = document.getElementById('btnCountdownProgramar');
     const txt = document.getElementById('countdownTexto');
     const wrap = document.getElementById('dragFechaWrap');
@@ -3601,9 +3836,11 @@ function abrirModalDragProgramado(idActividad) {
     const input = document.getElementById('inputFechaProgramar');
     btn.disabled = true;
     btn.classList.remove('ready');
+    btn.style.display = '';
     txt.textContent = 'Espera 8s...';
     wrap.classList.remove('visible');
     btnConfirm.disabled = true;
+    btnConfirm.textContent = '💾 Programar actividad';
     input.value = '';
     if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
     document.getElementById('modalDragProgramado').classList.remove('hidden');
@@ -3656,13 +3893,56 @@ function cerrarModalDragProgramado() {
     document.getElementById('modalDragProgramado').classList.add('hidden');
     const btn = document.getElementById('btnCountdownProgramar');
     if (btn) btn.style.display = '';
-    if (DRAG_ACTIVIDAD_PROGRAMAR !== null) {
+    if (DRAG_PROYECTO_PROGRAMAR === true) {
+        DRAG_PROYECTO_PROGRAMAR = null;
+    } else if (DRAG_ACTIVIDAD_PROGRAMAR !== null) {
         DRAG_ACTIVIDAD_PROGRAMAR = null;
         location.reload();
     }
 }
 
 async function guardarProgramacionDrag() {
+    if (DRAG_PROYECTO_PROGRAMAR === true) {
+        const valor = document.getElementById('inputFechaProgramar').value;
+        if (!valor) {
+            mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.');
+            return;
+        }
+        const fechaFormateada = valor.replace('T', ' ') + ':00';
+        const btn = document.getElementById('btnConfirmarProgramar');
+        btn.disabled = true;
+        btn.textContent = '⏳ Programando...';
+
+        try {
+            const res = await fetch('api/update_project_order.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ 
+                    id_proyecto: PROYECTO_ID, 
+                    columna_manual: 'programado', 
+                    orden: 0,
+                    fecha_apertura: fechaFormateada
+                })
+            });
+            const json = await res.json();
+            if (json.error) {
+                alert('Error: ' + json.error);
+                btn.disabled = false;
+                btn.textContent = '💾 Programar';
+                return;
+            }
+            DRAG_PROYECTO_PROGRAMAR = null;
+            document.getElementById('modalDragProgramado').classList.add('hidden');
+            mostrarToast('✅ Proyecto programado correctamente.', '⏳');
+            setTimeout(() => location.reload(), 1000);
+        } catch (e) {
+            alert('Error de red: ' + e.message);
+            btn.disabled = false;
+            btn.textContent = '💾 Programar';
+        }
+        return;
+    }
+
     const idActividad = DRAG_ACTIVIDAD_PROGRAMAR;
     if (!idActividad) return;
     const valor = document.getElementById('inputFechaProgramar').value;
@@ -4006,20 +4286,40 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
+/* ============================================================
+   PARCHE: guardarNuevaColumnaActividad con animación drop-success
+   ============================================================ */
 async function guardarNuevaColumnaActividad(id, nuevaColumna) {
     try {
-        const res = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: id, estado: nuevaColumna }) });
+        const res = await fetch('api/update_activity_status.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id_actividad: id, estado: nuevaColumna })
+        });
         const json = await res.json();
-        if (json.error) { alert(json.error); location.reload(); }
-        else location.reload();
-    } catch (e) { console.error(e); location.reload(); }
+        if (json.error) {
+            alert(json.error);
+            location.reload();
+            return;
+        }
+
+        const cardEl = document.getElementById('actividad-' + id);
+        if (cardEl) {
+            cardEl.classList.remove('drop-success');
+            void cardEl.offsetWidth;
+            cardEl.classList.add('drop-success');
+            cardEl.dataset.estado = nuevaColumna;
+        }
+
+        setTimeout(() => location.reload(), 1100);
+    } catch (e) {
+        console.error(e);
+        location.reload();
+    }
 }
 
-// ============================================================
-// NUEVA FUNCIÓN PARA PROGRAMAR PROYECTO (desde menú de estados)
-// ============================================================
 function abrirModalDragProgramadoProyecto() {
-    DRAG_PROYECTO_PROGRAMAR = true; // Solo para indicar que es programación de proyecto
+    DRAG_PROYECTO_PROGRAMAR = true;
     const btn = document.getElementById('btnCountdownProgramar');
     const txt = document.getElementById('countdownTexto');
     const wrap = document.getElementById('dragFechaWrap');
@@ -4028,9 +4328,11 @@ function abrirModalDragProgramadoProyecto() {
     
     btn.disabled = true;
     btn.classList.remove('ready');
+    btn.style.display = '';
     txt.textContent = 'Espera 8s...';
     wrap.classList.remove('visible');
     btnConfirm.disabled = true;
+    btnConfirm.textContent = '💾 Programar';
     input.value = '';
     
     if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
@@ -4050,93 +4352,6 @@ function abrirModalDragProgramadoProyecto() {
         }
     }, 1000);
 }
-
-// Modificamos el guardar para detectar si es proyecto o actividad
-const _oldGuardarProgramacionDrag = guardarProgramacionDrag;
-guardarProgramacionDrag = async function() {
-    if (DRAG_PROYECTO_PROGRAMAR === true) {
-        // Lógica para programar PROYECTO
-        const valor = document.getElementById('inputFechaProgramar').value;
-        if (!valor) {
-            mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.');
-            return;
-        }
-        const fechaFormateada = valor.replace('T', ' ') + ':00';
-        const btn = document.getElementById('btnConfirmarProgramar');
-        btn.disabled = true;
-        btn.textContent = '⏳ Programando...';
-
-        try {
-            const res = await fetch('api/update_project_order.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    id_proyecto: PROYECTO_ID, 
-                    columna_manual: 'programado', 
-                    orden: 0,
-                    fecha_apertura: fechaFormateada
-                })
-            });
-            const json = await res.json();
-            if (json.error) {
-                alert('Error: ' + json.error);
-                btn.disabled = false;
-                btn.textContent = '💾 Programar';
-                return;
-            }
-            DRAG_PROYECTO_PROGRAMAR = null;
-            document.getElementById('modalDragProgramado').classList.add('hidden');
-            mostrarToast('✅ Proyecto programado correctamente.', '⏳');
-            setTimeout(() => location.reload(), 1000);
-        } catch (e) {
-            alert('Error de red: ' + e.message);
-            btn.disabled = false;
-            btn.textContent = '💾 Programar';
-        }
-        return;
-    }
-    _oldGuardarProgramacionDrag();
-};
-
-// Modificamos el cerrar para limpiar la variable de proyecto
-const _oldCerrarModalDragProgramado = cerrarModalDragProgramado;
-cerrarModalDragProgramado = function() {
-    if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
-    document.getElementById('modalDragProgramado').classList.add('hidden');
-    const btn = document.getElementById('btnCountdownProgramar');
-    if (btn) btn.style.display = '';
-    
-    if (DRAG_PROYECTO_PROGRAMAR === true) {
-        DRAG_PROYECTO_PROGRAMAR = null;
-    } else if (DRAG_ACTIVIDAD_PROGRAMAR !== null) {
-        DRAG_ACTIVIDAD_PROGRAMAR = null;
-        location.reload();
-    }
-};
-
-// Modificamos el mostrar fecha para el proyecto
-const _oldMostrarFechaProgramar = mostrarFechaProgramar;
-mostrarFechaProgramar = function() {
-    const wrap = document.getElementById('dragFechaWrap');
-    const btn = document.getElementById('btnCountdownProgramar');
-    const btnConfirm = document.getElementById('btnConfirmarProgramar');
-    const input = document.getElementById('inputFechaProgramar');
-    wrap.classList.add('visible');
-    btn.style.display = 'none';
-    btnConfirm.disabled = false;
-    if (!input.value) {
-        const manana = new Date();
-        manana.setDate(manana.getDate() + 1);
-        manana.setHours(9, 0, 0, 0);
-        const yyyy = manana.getFullYear();
-        const mm = String(manana.getMonth() + 1).padStart(2, '0');
-        const dd = String(manana.getDate()).padStart(2, '0');
-        const hh = String(manana.getHours()).padStart(2, '0');
-        const min = String(manana.getMinutes()).padStart(2, '0');
-        input.value = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-    }
-    setTimeout(() => input.focus(), 100);
-};
 </script>
 </body>
 </html>

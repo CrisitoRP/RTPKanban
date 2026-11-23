@@ -27,7 +27,6 @@ function registrar_historial_movimiento($id_proyecto, $id_usuario, $columna_dest
     ];
     $nombre_etapa = $etapas[$columna_destino] ?? $columna_destino;
     
-    // Texto limpio sin etiquetas HTML
     $descripcion = "Movió el proyecto a la columna " . $nombre_etapa . ".";
     
     if ($columna_destino === 'programado' && $fecha_apertura) {
@@ -76,13 +75,14 @@ if (isset($input['id_proyecto'], $input['columna_manual'])) {
         exit;
     }
 
-    // Obtener el estado anterior del proyecto para el historial
-    $stmtOld = db()->prepare("SELECT columna_manual FROM gestion_proyectos WHERE id_proyecto = ?");
+    // Obtener el estado anterior y el nombre del proyecto
+    $stmtOld = db()->prepare("SELECT columna_manual, nombre FROM gestion_proyectos WHERE id_proyecto = ?");
     $stmtOld->execute([$id]);
     $oldData = $stmtOld->fetch();
     $col_anterior = $oldData ? $oldData['columna_manual'] : null;
+    $nombre_proyecto = $oldData ? $oldData['nombre'] : 'Proyecto';
 
-    // Manejo específico para PROGRAMADO
+    // --- LÓGICA PARA PROGRAMADO ---
     if ($col === 'programado') {
         if (empty($fecha_apertura)) {
             http_response_code(400);
@@ -95,13 +95,31 @@ if (isset($input['id_proyecto'], $input['columna_manual'])) {
         
         if ($col_anterior !== 'programado') {
             registrar_historial_movimiento($id, $user['id_usuario'], $col, $fecha_apertura, null);
+
+            // Notificar a los miembros
+            $stmtMiembros = db()->prepare("SELECT id_usuario FROM gestion_miembros_proyecto WHERE id_proyecto = ?");
+            $stmtMiembros->execute([$id]);
+            $miembros = $stmtMiembros->fetchAll(PDO::FETCH_COLUMN);
+
+            $fecha_legible = date('d/m/Y h:i A', strtotime($fecha_apertura));
+            $nombre_admin  = $user['nombre_completo'];
+
+            foreach ($miembros as $id_u) {
+                if ($id_u == $user['id_usuario']) continue;
+                db()->prepare("
+                    INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, tipo, titulo, mensaje)
+                    VALUES (?, ?, 'cambio_estado', 'Proyecto programado', ?)
+                ")->execute([
+                    $id_u, $id,
+                    $nombre_admin . ' ha programado la apertura del proyecto "' . $nombre_proyecto . '" para el día ' . $fecha_legible . '.'
+                ]);
+            }
         }
-        
         echo json_encode(['ok' => true]);
         exit;
     }
 
-    // Manejo específico para BLOQUEADO
+    // --- LÓGICA PARA BLOQUEADO ---
     if ($col === 'bloqueado') {
         $motivo = $motivo ?? 'Bloqueado manualmente';
         
@@ -110,18 +128,55 @@ if (isset($input['id_proyecto'], $input['columna_manual'])) {
         
         if ($col_anterior !== 'bloqueado') {
             registrar_historial_movimiento($id, $user['id_usuario'], $col, null, $motivo);
+
+            // ✅ NUEVO: Notificar a los miembros sobre el bloqueo
+            $stmtMiembros = db()->prepare("SELECT id_usuario FROM gestion_miembros_proyecto WHERE id_proyecto = ?");
+            $stmtMiembros->execute([$id]);
+            $miembros = $stmtMiembros->fetchAll(PDO::FETCH_COLUMN);
+
+            $nombre_admin = $user['nombre_completo'];
+
+            foreach ($miembros as $id_u) {
+                if ($id_u == $user['id_usuario']) continue;
+                db()->prepare("
+                    INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, tipo, titulo, mensaje)
+                    VALUES (?, ?, 'bloqueo', 'Proyecto bloqueado', ?)
+                ")->execute([
+                    $id_u, $id,
+                    $nombre_admin . ' ha BLOQUEADO el proyecto "' . $nombre_proyecto . '". Motivo: ' . $motivo
+                ]);
+            }
         }
-        
         echo json_encode(['ok' => true]);
         exit;
     }
 
-    // Para las demás columnas, desbloqueamos y limpiamos la fecha de apertura
+    // --- LÓGICA PARA OTRAS COLUMNAS (Desbloquear / Mover) ---
     $stmt = db()->prepare("UPDATE gestion_proyectos SET columna_manual = ?, orden_manual = ?, bloqueado = FALSE, motivo_bloqueo = NULL, fecha_apertura = NULL WHERE id_proyecto = ?");
     $stmt->execute([$col, $orden, $id]);
     
     if ($col_anterior !== $col) {
         registrar_historial_movimiento($id, $user['id_usuario'], $col, null, null);
+
+        // ✅ NUEVO: Si venía de estar bloqueado, notificar que se desbloqueó
+        if ($col_anterior === 'bloqueado') {
+            $stmtMiembros = db()->prepare("SELECT id_usuario FROM gestion_miembros_proyecto WHERE id_proyecto = ?");
+            $stmtMiembros->execute([$id]);
+            $miembros = $stmtMiembros->fetchAll(PDO::FETCH_COLUMN);
+
+            $nombre_admin = $user['nombre_completo'];
+
+            foreach ($miembros as $id_u) {
+                if ($id_u == $user['id_usuario']) continue;
+                db()->prepare("
+                    INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, tipo, titulo, mensaje)
+                    VALUES (?, ?, 'cambio_estado', 'Proyecto desbloqueado', ?)
+                ")->execute([
+                    $id_u, $id,
+                    $nombre_admin . ' ha DESBLOQUEADO el proyecto "' . $nombre_proyecto . '". Ya pueden volver a trabajar en él.'
+                ]);
+            }
+        }
     }
     
     echo json_encode(['ok' => true]);
