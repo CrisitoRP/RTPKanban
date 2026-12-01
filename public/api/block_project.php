@@ -16,12 +16,12 @@ $accion      = $d['accion'] ?? '';
 $motivo      = trim($d['motivo'] ?? '');
 $nueva_fecha = $d['nueva_fecha'] ?? null;
 
-if (!$id_proyecto || !in_array($accion, ['bloquear', 'desbloquear'])) {
+if (!$id_proyecto || !in_array($accion, ['bloquear', 'desbloquear'], true)) {
     json_response(['error' => 'Datos inválidos'], 400);
 }
 
-// Verificar que el proyecto existe
-$stmt = db()->prepare("SELECT id_proyecto, nombre, fecha_fin, bloqueado FROM gestion_proyectos WHERE id_proyecto = ?");
+// Verificar que el proyecto existe (AÑADIDO: columna_manual)
+$stmt = db()->prepare("SELECT id_proyecto, nombre, fecha_fin, bloqueado, columna_manual FROM gestion_proyectos WHERE id_proyecto = ?");
 $stmt->execute([$id_proyecto]);
 $proyecto = $stmt->fetch();
 
@@ -33,7 +33,7 @@ if (!$proyecto) {
 // ACCIÓN: BLOQUEAR
 // ============================================================
 if ($accion === 'bloquear') {
-    if (!empty($proyecto['bloqueado'])) {
+    if (!empty($proyecto['bloqueado']) || $proyecto['columna_manual'] === 'bloqueado') {
         json_response(['error' => 'El proyecto ya está bloqueado'], 400);
     }
 
@@ -48,6 +48,7 @@ if ($accion === 'bloquear') {
                 motivo_bloqueo = ?,
                 bloqueado_en = NOW(),
                 bloqueado_por = ?,
+                columna_manual = 'bloqueado',
                 actualizado_en = NOW()
             WHERE id_proyecto = ?
         ")->execute([$motivo, $user['id_usuario'], $id_proyecto]);
@@ -62,10 +63,12 @@ if ($accion === 'bloquear') {
 
         json_response([
             'ok' => true,
+            'nombre_proyecto' => $proyecto['nombre'],
             'mensaje' => 'Proyecto bloqueado correctamente'
         ]);
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
+        error_log("[unblock_project][bloquear] " . $e->getMessage());
         json_response(['error' => 'Error bloqueando proyecto: ' . $e->getMessage()], 500);
     }
 }
@@ -74,7 +77,10 @@ if ($accion === 'bloquear') {
 // ACCIÓN: DESBLOQUEAR
 // ============================================================
 if ($accion === 'desbloquear') {
-    if (empty($proyecto['bloqueado'])) {
+    // AQUÍ ESTÁ LA MAGIA: Acepta si está bloqueado por flag O si está en la columna
+    $visualmente_bloqueado = (!empty($proyecto['bloqueado'])) || ($proyecto['columna_manual'] === 'bloqueado');
+
+    if (!$visualmente_bloqueado) {
         json_response(['error' => 'El proyecto no está bloqueado'], 400);
     }
 
@@ -88,13 +94,17 @@ if ($accion === 'desbloquear') {
 
     try {
         if ($nueva_fecha_valida !== null) {
-            // Desbloquear + reajustar fecha
+            // Desbloquear + reajustar fecha + limpiar columna manual
             db()->prepare("
                 UPDATE gestion_proyectos
                 SET bloqueado = FALSE,
                     motivo_bloqueo = NULL,
                     bloqueado_en = NULL,
                     bloqueado_por = NULL,
+                    columna_manual = NULL,
+                    columna_fijada_manualmente = FALSE,
+                    fijada_por_usuario_id = NULL,
+                    fijada_en = NULL,
                     fecha_fin = ?,
                     actualizado_en = NOW()
                 WHERE id_proyecto = ?
@@ -110,13 +120,17 @@ if ($accion === 'desbloquear') {
                 ['nueva_fecha' => $nueva_fecha_valida, 'reajustada' => true]
             );
         } else {
-            // Desbloquear sin cambiar fecha
+            // Desbloquear sin cambiar fecha + limpiar columna manual
             db()->prepare("
                 UPDATE gestion_proyectos
                 SET bloqueado = FALSE,
                     motivo_bloqueo = NULL,
                     bloqueado_en = NULL,
                     bloqueado_por = NULL,
+                    columna_manual = NULL,
+                    columna_fijada_manualmente = FALSE,
+                    fijada_por_usuario_id = NULL,
+                    fijada_en = NULL,
                     actualizado_en = NOW()
                 WHERE id_proyecto = ?
             ")->execute([$id_proyecto]);
@@ -130,13 +144,29 @@ if ($accion === 'desbloquear') {
             );
         }
 
+        // Recalcular columna por jerarquía (para que salga de "Bloqueado" a su columna real)
+        try {
+            actualizar_columna_proyecto_por_jerarquia($id_proyecto, true);
+        } catch (Throwable $e) {
+            error_log("[unblock_project][desbloquear][columna] " . $e->getMessage());
+        }
+
+        // Recalcular avance (opcional pero recomendado)
+        try {
+            recalcular_avance_proyecto($id_proyecto);
+        } catch (Throwable $e) {
+            error_log("[unblock_project][desbloquear][avance] " . $e->getMessage());
+        }
+
         json_response([
             'ok' => true,
+            'nombre_proyecto' => $proyecto['nombre'],
             'mensaje' => 'Proyecto desbloqueado correctamente',
             'fecha_reajustada' => $fecha_reajustada
         ]);
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
+        error_log("[unblock_project][desbloquear] " . $e->getMessage());
         json_response(['error' => 'Error desbloqueando proyecto: ' . $e->getMessage()], 500);
     }
 }

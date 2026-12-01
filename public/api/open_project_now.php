@@ -1,25 +1,54 @@
 <?php
 require_once __DIR__ . '/../../src/auth.php';
 require_once __DIR__ . '/../../src/helpers.php';
-require_login();
 
-header('Content-Type: application/json');
 $user = current_user();
-if ($user['rol'] !== 'administrador') {
-    echo json_encode(['error' => 'Solo el administrador puede aperturar proyectos.']);
-    exit;
+if (!$user || $user['rol'] !== 'administrador') {
+    json_response(['error' => 'Solo el administrador puede aperturar proyectos'], 403);
 }
 
-$data = json_decode(file_get_contents('php://input'), true);
-$id_proyecto = (int)($data['id_proyecto'] ?? 0);
-if (!$id_proyecto) { echo json_encode(['error' => 'ID inválido.']); exit; }
+$d = json_input();
+$id_proyecto = $d['id_proyecto'] ?? 0;
 
-$ahora = date('Y-m-d H:i:s');
-$stmt = db()->prepare("
-    UPDATE gestion_proyectos
-    SET fecha_apertura = ?, abierto = TRUE
-    WHERE id_proyecto = ?
-");
-$stmt->execute([$ahora, $id_proyecto]);
+if (!$id_proyecto) json_response(['error' => 'Falta id_proyecto'], 400);
 
-echo json_encode(['ok' => true]);
+try {
+    // 1. Actualizar el proyecto: quitar programación, poner abierto, quitar bloqueo
+    db()->prepare("
+        UPDATE gestion_proyectos
+        SET fecha_apertura = NULL,
+            abierto = TRUE,
+            bloqueado = FALSE,
+            bloqueado_en = NULL,
+            motivo_bloqueo = NULL,
+            columna_fijada_manualmente = FALSE,
+            actualizado_en = NOW()
+        WHERE id_proyecto = ?
+    ")->execute([$id_proyecto]);
+
+    // 2. Forzar el recálculo de la jerarquía (para que se mueva a la columna de sus actividades)
+    $resultado = actualizar_columna_proyecto_por_jerarquia((int)$id_proyecto, true);
+
+    // 3. Obtener el nombre del proyecto para el Toast
+    $stmtNom = db()->prepare("SELECT nombre FROM gestion_proyectos WHERE id_proyecto = ?");
+    $stmtNom->execute([$id_proyecto]);
+    $proyecto_nombre = $stmtNom->fetchColumn() ?: null;
+
+    // 4. Registrar en el historial
+    registrar_historial(
+        (int)$id_proyecto,
+        'edicion',
+        'proyecto_aperturado',
+        'El administrador aperturó el proyecto manualmente',
+        ['accion' => 'aperturar_ahora']
+    );
+
+    json_response([
+        'ok'               => true,
+        'columna_aplicada' => $resultado['columna_aplicada'] ?? 'en_revision',
+        'nombre_proyecto'  => $proyecto_nombre,
+    ]);
+
+} catch (Exception $e) {
+    json_response(['error' => 'Error: ' . $e->getMessage()], 500);
+}

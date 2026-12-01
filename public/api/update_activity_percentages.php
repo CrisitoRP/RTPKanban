@@ -53,10 +53,28 @@ try {
         ['total' => $total, 'cantidad' => $cantidad_cambios]
     );
 
-    // ✅ NUEVO: recalcular % de avance del proyecto
+    // ✅ 1. Recalcular % de avance del proyecto
     recalcular_avance_proyecto($id_proyecto);
 
-    json_response(['ok' => true, 'total' => $total]);
+    // ✅ 2. Mover el proyecto según jerarquía (capturando resultado)
+    $jerarquia = actualizar_columna_proyecto_por_jerarquia($id_proyecto);
+
+    // Nombre para el toast
+    $stmtNom = db()->prepare("SELECT nombre FROM gestion_proyectos WHERE id_proyecto = ?");
+    $stmtNom->execute([$id_proyecto]);
+    $proyecto_nombre = $stmtNom->fetchColumn() ?: null;
+
+    json_response([
+        'ok'                    => true,
+        'total'                 => $total,
+        'nombre_proyecto'       => $proyecto_nombre,
+        'requiere_confirmacion' => $jerarquia['requiere_confirmacion'] ?? false,
+        'columna_actual'        => $jerarquia['columna_actual'] ?? null,
+        'columna_nueva'         => $jerarquia['columna_nueva'] ?? null,
+        'fijada_por_nombre'     => $jerarquia['fijada_por_nombre'] ?? '',
+        'columna_aplicada'      => $jerarquia['columna_aplicada'] ?? null,
+    ]);
+
 } catch (Exception $e) {
     db()->rollBack();
     json_response(['error' => 'Error: ' . $e->getMessage()], 500);

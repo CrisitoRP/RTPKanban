@@ -13,11 +13,12 @@ $accion = $d['accion'] ?? 'archivar';
 
 if (!$id_actividad) json_response(['error' => 'ID requerido'], 400);
 
-// 🔍 Obtener info de la actividad (estado, proyecto y título)
+// 🔍 Obtener info de la actividad + nombre del proyecto
 $a = db()->prepare("
-    SELECT id_proyecto, titulo, estado
-    FROM gestion_actividades
-    WHERE id_actividad = ?
+    SELECT a.id_proyecto, a.titulo, a.estado, p.nombre AS proyecto_nombre
+    FROM gestion_actividades a
+    JOIN gestion_proyectos p ON p.id_proyecto = a.id_proyecto
+    WHERE a.id_actividad = ?
 ");
 $a->execute([$id_actividad]);
 $act = $a->fetch();
@@ -27,8 +28,9 @@ if ($accion === 'archivar' && $act['estado'] !== 'completada') {
     json_response(['error' => 'Solo se pueden archivar actividades completadas'], 400);
 }
 
-$id_proyecto = $act['id_proyecto'];
+$id_proyecto      = (int)$act['id_proyecto'];
 $titulo_actividad = $act['titulo'];
+$proyecto_nombre  = $act['proyecto_nombre'] ?? null;
 
 // 🔒 Verificar que el proyecto NO esté bloqueado
 bloquear_si_proyecto_bloqueado($id_proyecto);
@@ -40,7 +42,6 @@ if ($accion === 'archivar') {
         WHERE id_actividad = ?
     ")->execute([$user['id_usuario'], $id_actividad]);
 
-    // 📝 Registrar en el historial
     registrar_historial(
         $id_proyecto,
         'edicion',
@@ -56,7 +57,6 @@ if ($accion === 'archivar') {
         WHERE id_actividad = ?
     ")->execute([$id_actividad]);
 
-    // 📝 Registrar en el historial
     registrar_historial(
         $id_proyecto,
         'edicion',
@@ -66,7 +66,18 @@ if ($accion === 'archivar') {
     );
 }
 
-// ✅ NUEVO: recalcular % de avance del proyecto
+// ✅ 1. Recalcular % de avance del proyecto
 recalcular_avance_proyecto($id_proyecto);
 
-json_response(['ok' => true]);
+// ✅ 2. Mover el proyecto según jerarquía (capturando resultado)
+$jerarquia = actualizar_columna_proyecto_por_jerarquia($id_proyecto);
+
+json_response([
+    'ok'                    => true,
+    'nombre_proyecto'       => $proyecto_nombre,
+    'requiere_confirmacion' => $jerarquia['requiere_confirmacion'] ?? false,
+    'columna_actual'        => $jerarquia['columna_actual'] ?? null,
+    'columna_nueva'         => $jerarquia['columna_nueva'] ?? null,
+    'fijada_por_nombre'     => $jerarquia['fijada_por_nombre'] ?? '',
+    'columna_aplicada'      => $jerarquia['columna_aplicada'] ?? null,
+]);

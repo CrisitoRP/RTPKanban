@@ -1,143 +1,196 @@
 <?php
 require_once __DIR__ . '/../../src/auth.php';
 require_once __DIR__ . '/../../src/helpers.php';
-require_once __DIR__ . '/../../src/project_state.php';
-require_login();
-
-header('Content-Type: application/json; charset=utf-8');
 
 $user = current_user();
-$data = json_decode(file_get_contents('php://input'), true);
-if (!is_array($data)) { echo json_encode(['error' => 'JSON inválido']); exit; }
+if (!$user) json_response(['error' => 'No autenticado'], 401);
 
-$id_actividad = $data['id_actividad'] ?? null;
-$nuevo_estado = $data['estado'] ?? null;
-$motivo       = $data['motivo'] ?? null;
+$d = json_input();
+$id_actividad    = $d['id_actividad'] ?? 0;
+$nuevo_estado    = $d['estado'] ?? '';
+$forzar_guardado = !empty($d['forzar_guardado']);
 
-if (!$id_actividad || !$nuevo_estado) { echo json_encode(['error' => 'Parámetros inválidos']); exit; }
-
-// 🚨 PROTECCIÓN: Si es responsable, solo puede mover sus propias actividades
-if ($user['rol'] === 'responsable') {
-    $stmtPerm = db()->prepare("
-        SELECT 1 FROM gestion_actividades_responsables 
-        WHERE id_actividad = ? AND id_usuario = ?
-        UNION
-        SELECT 1 FROM gestion_actividades WHERE id_actividad = ? AND asignado_a = ?
-    ");
-    $stmtPerm->execute([$id_actividad, $user['id_usuario'], $id_actividad, $user['id_usuario']]);
-    $es_suyo = $stmtPerm->fetch();
-    
-    if (!$es_suyo) {
-        echo json_encode(['error' => 'No tienes permiso para mover esta actividad porque no está asignada a ti.']);
-        exit;
-    }
+if (!$id_actividad || !$nuevo_estado) {
+    json_response(['error' => 'Datos incompletos'], 400);
 }
 
-// Obtener información antes de actualizar para la notificación
-$stmtInfo = db()->prepare("
-    SELECT a.id_proyecto, a.titulo, p.nombre AS proyecto_nombre, p.creado_por 
+if (!in_array($nuevo_estado, ['por_hacer','en_curso','en_revision','programado','completada','bloqueado'], true)) {
+    json_response(['error' => 'Estado no válido'], 400);
+}
+
+// Info de la actividad + proyecto
+$stmt = db()->prepare("
+    SELECT a.id_proyecto, a.estado, a.titulo, a.creado_por,
+           p.nombre AS proyecto_nombre, p.columna_manual, p.columna_fijada_manualmente
     FROM gestion_actividades a
     JOIN gestion_proyectos p ON p.id_proyecto = a.id_proyecto
-    WHERE a.id_actividad = ?
+    WHERE a.id_actividad = ? AND a.eliminada = FALSE
 ");
-$stmtInfo->execute([$id_actividad]);
-$infoAct = $stmtInfo->fetch();
+$stmt->execute([$id_actividad]);
+$infoAct = $stmt->fetch();
 
-// Ejecutar el cambio de estado
-$resultado = set_activity_status((int)$id_actividad, $nuevo_estado, $user, ['motivo' => $motivo]);
+if (!$infoAct) json_response(['error' => 'Actividad no encontrada'], 404);
 
-if (isset($resultado['error'])) {
-    echo json_encode(['error' => $resultado['error']]);
-    exit;
+// Permisos básicos
+if ($user['rol'] === 'visualizador') {
+    json_response(['error' => 'Sin permisos para cambiar el estado'], 403);
+}
+if (!can_access_project($user, $infoAct['id_proyecto'])) {
+    json_response(['error' => 'Sin acceso al proyecto'], 403);
 }
 
-// ✅ NUEVO: Notificar al administrador si la actividad pasa a "En Revisión"
-if ($nuevo_estado === 'en_revision' && $infoAct) {
-    try {
-        $id_admin = (int)$infoAct['creado_por'];
-        
-        // Solo notificar si el admin no es el mismo usuario que movió la tarjeta
-        if ($id_admin && $id_admin != $user['id_usuario']) {
-            db()->prepare("
-                INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, id_actividad, tipo, titulo, mensaje)
-                VALUES (?, ?, ?, 'cambio_estado', 'Actividad en revisión', ?)
-            ")->execute([
-                $id_admin,
-                (int)$infoAct['id_proyecto'],
-                (int)$id_actividad,
-                $user['nombre_completo'] . ' ha movido la actividad "' . $infoAct['titulo'] . '" del proyecto "' . $infoAct['proyecto_nombre'] . '" a En Revisión. Requiere tu aprobación.'
-            ]);
-        }
-    } catch (Throwable $e) {
-        error_log('Error al notificar revisión: ' . $e->getMessage());
+// 🔒 Proyecto bloqueado
+bloquear_si_proyecto_bloqueado($infoAct['id_proyecto']);
+
+// Si ya está en ese estado, no hacer nada
+if ($infoAct['estado'] === $nuevo_estado) {
+    json_response([
+        'ok'              => true,
+        'estado'          => $nuevo_estado,
+        'nombre_proyecto' => $infoAct['proyecto_nombre'] ?? null,
+    ]);
+}
+
+// ============================================================
+// 🛑 PASO 1: SIMULACIÓN DE JERARQUÍA (ANTES de guardar nada)
+// ============================================================
+$stmtConteo = db()->prepare("
+    SELECT estado, COUNT(*) AS cnt
+    FROM gestion_actividades
+    WHERE id_proyecto = ? AND archivada = FALSE AND eliminada = FALSE
+    GROUP BY estado
+");
+$stmtConteo->execute([$infoAct['id_proyecto']]);
+$conteo = [];
+foreach ($stmtConteo->fetchAll() as $r) {
+    $conteo[$r['estado']] = (int)$r['cnt'];
+}
+
+// Simular el nuevo estado (la actividad cambiaría al nuevo estado)
+$conteo[$infoAct['estado']] = max(0, ($conteo[$infoAct['estado']] ?? 0) - 1);
+$conteo[$nuevo_estado]      = ($conteo[$nuevo_estado] ?? 0) + 1;
+
+$total = array_sum($conteo);
+$nuevo_estado_jerarquia = null;
+if ($total > 0) {
+    if (!empty($conteo['en_revision'])) {
+        $nuevo_estado_jerarquia = 'en_revision';
+    } elseif (!empty($conteo['en_curso'])) {
+        $nuevo_estado_jerarquia = 'en_curso';
+    } elseif (!empty($conteo['por_hacer'])) {
+        $nuevo_estado_jerarquia = 'sin_iniciar';
+    } elseif (!empty($conteo['programado'])) {
+        $nuevo_estado_jerarquia = 'programado';
+    } elseif (!empty($conteo['bloqueado'])) {
+        $nuevo_estado_jerarquia = 'bloqueado';
+    } elseif (($conteo['completada'] ?? 0) === $total) {
+        $nuevo_estado_jerarquia = 'finalizado';
     }
 }
 
+// Si el proyecto está fijado manualmente y la jerarquía quiere moverlo → pedir confirmación
+if (
+    !$forzar_guardado
+    && !empty($infoAct['columna_fijada_manualmente'])
+    && $nuevo_estado_jerarquia !== null
+    && $infoAct['columna_manual'] !== $nuevo_estado_jerarquia
+) {
+    $nombre = '';
+    $stmtFij = db()->prepare("
+        SELECT u.nombre_completo
+        FROM gestion_proyectos p
+        LEFT JOIN gestion_usuarios u ON u.id_usuario = p.fijada_por_usuario_id
+        WHERE p.id_proyecto = ?
+    ");
+    $stmtFij->execute([$infoAct['id_proyecto']]);
+    $rowFij = $stmtFij->fetch();
+    $nombre = $rowFij['nombre_completo'] ?? '';
+
+    // 🛑 DETENEMOS LA EJECUCIÓN AQUÍ Y DEVOLVEMOS EL AVISO PARA EL MODAL B
+    json_response([
+        'ok'                    => true,
+        'requiere_confirmacion' => true,
+        'modal'                 => 'B',
+        'columna_actual'        => $infoAct['columna_manual'],
+        'columna_nueva'         => $nuevo_estado_jerarquia,
+        'fijada_por_nombre'     => $nombre,
+        'id_proyecto'           => (int)$infoAct['id_proyecto'],
+        'nombre_proyecto'       => $infoAct['proyecto_nombre'] ?? null,
+    ]);
+    return;
+}
+
 // ============================================================
-// ✅ NUEVO: AUTO-FINALIZACIÓN DEL PROYECTO
-// Si TODAS las actividades del proyecto están en 'completada',
-// el proyecto se mueve automáticamente a 'finalizado'.
+// ✅ PASO 2: APLICAR EL CAMBIO (Solo si no hay conflicto o si se forzó)
 // ============================================================
-$proyecto_finalizado = false;
+try {
+    if ($nuevo_estado === 'bloqueado') {
+        db()->prepare("
+            UPDATE gestion_actividades
+            SET estado = ?, estado_antes_bloqueo = ?, actualizado_en = NOW()
+            WHERE id_actividad = ?
+        ")->execute([$nuevo_estado, $infoAct['estado'], $id_actividad]);
+    } else {
+        db()->prepare("
+            UPDATE gestion_actividades
+            SET estado = ?, actualizado_en = NOW()
+            WHERE id_actividad = ?
+        ")->execute([$nuevo_estado, $id_actividad]);
+    }
 
-if ($nuevo_estado === 'completada' && $infoAct) {
-    try {
-        $id_proyecto = (int)$infoAct['id_proyecto'];
+    registrar_historial(
+        $infoAct['id_proyecto'],
+        'edicion',
+        'actividad_estado_cambiado',
+        'La actividad "' . $infoAct['titulo'] . '" cambió de estado de "' . status_label($infoAct['estado']) . '" a "' . status_label($nuevo_estado) . '"',
+        [
+            'id_actividad' => $id_actividad,
+            'anterior'     => $infoAct['estado'],
+            'nuevo'        => $nuevo_estado,
+        ]
+    );
 
-        $stmtCount = db()->prepare("
-            SELECT 
-                COUNT(*) AS total,
-                SUM(CASE WHEN estado = 'completada' THEN 1 ELSE 0 END) AS completadas
-            FROM gestion_actividades
-            WHERE id_proyecto = ? AND archivada = FALSE AND eliminada = FALSE
-        ");
-        $stmtCount->execute([$id_proyecto]);
-        $rowCount = $stmtCount->fetch();
+    recalcular_avance_proyecto($infoAct['id_proyecto']);
 
-        $total      = (int)($rowCount['total'] ?? 0);
-        $completadas = (int)($rowCount['completadas'] ?? 0);
+    // Al forzar, actualizar_columna_proyecto_por_jerarquia limpiará la fijación manual
+    $jerarquia = actualizar_columna_proyecto_por_jerarquia($infoAct['id_proyecto'], $forzar_guardado);
 
-        if ($total > 0 && $total === $completadas) {
-            // Mover el proyecto a finalizado
-            $stmtUpd = db()->prepare("
-                UPDATE gestion_proyectos
-                SET columna_manual = 'finalizado',
-                    estado = 'finalizado',
-                    porcentaje_avance = 100
-                WHERE id_proyecto = ?
-                  AND (columna_manual IS NULL OR columna_manual <> 'finalizado')
-            ");
-            $stmtUpd->execute([$id_proyecto]);
-
-            if ($stmtUpd->rowCount() > 0) {
-                $proyecto_finalizado = true;
-
-                // Notificar al creador del proyecto (si no es el mismo usuario que movió la actividad)
-                try {
-                    $id_admin = (int)$infoAct['creado_por'];
-                    if ($id_admin && $id_admin != $user['id_usuario']) {
-                        db()->prepare("
-                            INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, id_actividad, tipo, titulo, mensaje)
-                            VALUES (?, ?, ?, 'proyecto_finalizado', 'Proyecto finalizado', ?)
-                        ")->execute([
-                            $id_admin,
-                            $id_proyecto,
-                            (int)$id_actividad,
-                            'Todas las actividades del proyecto "' . $infoAct['proyecto_nombre'] . '" están completadas. El proyecto se movió automáticamente a Finalizado.'
-                        ]);
-                    }
-                } catch (Throwable $e) {
-                    error_log('Error al notificar proyecto finalizado: ' . $e->getMessage());
-                }
+    $proyecto_finalizado = false;
+    if (
+        $nuevo_estado === 'completada'
+        && ($jerarquia['columna_aplicada'] ?? null) === 'finalizado'
+    ) {
+        $proyecto_finalizado = true;
+        try {
+            $id_admin = (int)$infoAct['creado_por'];
+            if ($id_admin && $id_admin != $user['id_usuario']) {
+                db()->prepare("
+                    INSERT INTO gestion_notificaciones (id_usuario, id_proyecto, id_actividad, tipo, titulo, mensaje)
+                    VALUES (?, ?, ?, 'proyecto_finalizado', 'Proyecto finalizado', ?)
+                ")->execute([
+                    $id_admin,
+                    (int)$infoAct['id_proyecto'],
+                    (int)$id_actividad,
+                    'Todas las actividades del proyecto "' . $infoAct['proyecto_nombre'] . '" están completadas. El proyecto se movió automáticamente a Finalizado.'
+                ]);
             }
+        } catch (Throwable $e) {
+            error_log('Error al notificar proyecto finalizado: ' . $e->getMessage());
         }
-    } catch (Throwable $e) {
-        error_log('Error en auto-finalización de proyecto: ' . $e->getMessage());
     }
-}
 
-echo json_encode([
-    'ok'                  => true,
-    'estado'              => $resultado['estado'],
-    'proyecto_finalizado' => $proyecto_finalizado,
-]);
+    json_response([
+        'ok'                    => true,
+        'estado'                => $nuevo_estado,
+        'proyecto_finalizado'   => $proyecto_finalizado,
+        'requiere_confirmacion' => $jerarquia['requiere_confirmacion'] ?? false,
+        'columna_actual'        => $jerarquia['columna_actual'] ?? null,
+        'columna_nueva'         => $jerarquia['columna_nueva'] ?? null,
+        'fijada_por_nombre'     => $jerarquia['fijada_por_nombre'] ?? '',
+        'columna_aplicada'      => $jerarquia['columna_aplicada'] ?? null,
+        'nombre_proyecto'       => $infoAct['proyecto_nombre'] ?? null,
+    ]);
+
+} catch (Exception $e) {
+    json_response(['error' => 'Error: ' . $e->getMessage()], 500);
+}

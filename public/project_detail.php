@@ -31,6 +31,19 @@ if (!can_access_project($user, $id_proyecto)) {
     exit('No tienes acceso a este proyecto');
 }
 
+// Rol efectivo del usuario dentro del proyecto (para permisos de invitación).
+$rol_invitador_proyecto = (($user['rol'] ?? '') === 'administrador') ? 'administrador' : null;
+if ($rol_invitador_proyecto === null) {
+    $stmtRolInvitador = db()->prepare("SELECT rol_miembro FROM gestion_miembros_proyecto WHERE id_proyecto = ? AND id_usuario = ? LIMIT 1");
+    $stmtRolInvitador->execute([$id_proyecto, $user['id_usuario']]);
+    $rol_invitador_proyecto = $stmtRolInvitador->fetchColumn();
+    if (!$rol_invitador_proyecto) {
+        $stmtResponsableProyecto = db()->prepare("SELECT 1 FROM gestion_proyectos WHERE id_proyecto = ? AND id_responsable = ?");
+        $stmtResponsableProyecto->execute([$id_proyecto, $user['id_usuario']]);
+        $rol_invitador_proyecto = $stmtResponsableProyecto->fetchColumn() ? 'responsable' : 'visualizador';
+    }
+}
+
 $stmt = db()->prepare("
     SELECT a.*, u.nombre_completo AS asignado_nombre,
            (SELECT COUNT(*) FROM gestion_actividades_responsables ar 
@@ -105,6 +118,7 @@ if ($fecha_apertura_ts && $fecha_apertura_ts <= time() && empty($proyecto['abier
 }
 
 $proyecto_operativo = !$proyecto_bloqueado && !$proyecto_programado && !$proyecto_archivado;
+$proyecto_gestionable = !$proyecto_bloqueado && !$proyecto_archivado;
 $col_manual = !empty($proyecto['columna_manual']) ? $proyecto['columna_manual'] : null;
 
 if ($proyecto_archivado) {
@@ -131,8 +145,6 @@ if ($proyecto_archivado) {
 } else {
     $etapa_codigo='en_curso'; $etapa_label='En curso'; $etapa_color='#266cb4';
 }
-
-// ✅ ELIMINADO: $puede_cambiar_etapa (ya no se usa, la etapa es siempre estática)
 
 function iniciales($nombre) {
     if (!$nombre) return '?';
@@ -175,14 +187,22 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         }
     }
 
-    // ✅ CAMBIO: agregar responsable solo lo puede hacer el admin
     $puede_agregar_responsable = ($user_rol === 'administrador');
     $miembros_json = htmlspecialchars(json_encode($miembros_proyecto), ENT_QUOTES, 'UTF-8');
+    
+    $fechaInicio = $a['fecha_inicio'] ?? '';
+    $mostrarHoraInicio = false;
+    if (!empty($fechaInicio) && strlen($fechaInicio) > 10) {
+        $mostrarHoraInicio = true;
+    }
     ?>
     <div class="project-card <?= $clase ?>"
          id="actividad-<?= (int)$a['id_actividad'] ?>"
          data-id="<?= (int)$a['id_actividad'] ?>"
          data-estado="<?= $a['estado'] ?>"
+         data-fecha-inicio="<?= h($a['fecha_inicio'] ?? '') ?>"
+         data-fecha-limite="<?= h($a['fecha_limite'] ?? '') ?>"
+         data-titulo="<?= h(strtolower(trim($a['titulo']))) ?>"
          data-name="<?= h(strtolower($a['titulo'] . ' ' . ($a['descripcion'] ?? ''))) ?>"
          <?= $puede_arrastrar ? 'draggable="false"' : '' ?>
          onclick="abrirDetalleActividad(<?= $a['id_actividad'] ?>)">
@@ -231,7 +251,9 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                 <?php if (!empty($a['fecha_inicio'])): ?>
                     <span class="date-inicio">
                         <span class="priority-dot" style="background:#94a3b8;"></span>
-                        Inicio: <?= h(fmt_date($a['fecha_inicio'])) ?>
+                        <?= $mostrarHoraInicio ? 'Inició:' : 'Inicio:' ?> 
+                        <?= h(fmt_date($a['fecha_inicio'])) ?>
+                        <?php if ($mostrarHoraInicio): ?> (<?= h(date('H:i', strtotime($a['fecha_inicio']))) ?>)<?php endif; ?>
                     </span>
                 <?php endif; ?>
                 <?php if (!empty($a['fecha_limite'])): ?>
@@ -296,12 +318,12 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 .project-header-meta { display:flex; gap:20px; flex-wrap:wrap; font-size:10.5pt; color:var(--rtp-gris); margin-top:12px; }
 .project-header-meta span b { color:var(--rtp-negro); }
 
-.fecha-editable { position:relative; display:inline-block; padding:2px 6px; border-radius:6px; cursor:pointer; transition:all .2s ease; border:1px dashed transparent; }
+.fecha-editable { position:relative; display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; cursor:pointer; transition:all .2s ease; border:1px dashed transparent; }
 .fecha-editable:hover { background:#ecf9d9; border-color:var(--rtp-verde); }
-.fecha-default { display:inline-block; }
-.fecha-hover { display:none; color:var(--rtp-verde-dark); font-weight:600; font-size:9.5pt; }
+.fecha-editable .fecha-default { display:inline-flex; align-items:center; gap:4px; }
+.fecha-editable .fecha-hover { display:none; color:var(--rtp-verde-dark); font-weight:700; font-size:9.5pt; align-items:center; gap:4px; }
 .fecha-editable:hover .fecha-default { display:none; }
-.fecha-editable:hover .fecha-hover { display:inline-block; }
+.fecha-editable:hover .fecha-hover { display:inline-flex; }
 
 .fecha-editable-actividad { position:relative; display:inline-block; padding:2px 8px; border-radius:6px; cursor:pointer; transition:all .2s ease; border:1px dashed transparent; }
 .fecha-editable-actividad:hover { background:#ecf9d9; border-color:var(--rtp-verde); transform:translateY(-1px); box-shadow:0 4px 10px rgba(120,190,32,.2); }
@@ -325,7 +347,6 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 .estado-opcion.activa .check { opacity:1; }
 .estado-opcion:hover { background:#ecf9d9; color:var(--rtp-verde-dark); }
 
-/* Etapa estática (badge) */
 .badge-etapa { display:inline-flex; align-items:center; gap:8px; padding:10px 20px; border-radius:999px; font-weight:700; font-size:13pt; color:#fff; box-shadow:0 4px 12px rgba(0,0,0,.18); text-transform:uppercase; letter-spacing:.5px; white-space:nowrap; }
 .badge-etapa .dot-badge { width:11px; height:11px; border-radius:50%; background:#fff; opacity:.85; flex-shrink:0; }
 .project-header-status { display:flex; flex-direction:column; align-items:flex-end; gap:16px; flex-shrink:0; }
@@ -390,323 +411,86 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 @keyframes destelloBusqueda { 0%{box-shadow:0 0 0 0 rgba(120,190,32,.8);transform:scale(1);} 50%{box-shadow:0 0 0 20px rgba(120,190,32,0),0 0 20px 5px rgba(120,190,32,.5);transform:scale(1.03);} 100%{box-shadow:0 0 0 0 rgba(120,190,32,0),0 0 0 0 rgba(120,190,32,0);transform:scale(1);} }
 .card-destello { animation:destelloBusqueda 1s cubic-bezier(.22,1,.36,1) 3; border-color:var(--rtp-verde) !important; z-index:10; }
 
-/* ============================================================
-   TABLERO KANBAN
-   ============================================================ */
-.kanban-board {
-    display: grid;
-    grid-template-columns: repeat(6, 280px);
-    gap: 16px;
-    margin-bottom: 24px;
-    align-items: stretch;
-    overflow-x: auto;
-    padding-bottom: 10px;
-}
-.kanban-col {
-    background: #f8fafc;
-    border-radius: 12px;
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    border: 1px solid transparent;
-    transition: box-shadow .3s cubic-bezier(0.22, 1, 0.36, 1), background .3s ease, border-color .3s ease;
-    /* ✅ Sin height fija: crece según contenido y se iguala con las demás por align-items:stretch del grid */
-    height: auto;
-    min-height: 0;
-}
-.kanban-col .board-cards-task {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-height: 40px;
-}
-
-.kanban-col[data-col="programado"],
-.kanban-col[data-col="bloqueado"] {
-    background: #fef2f4 !important;
-    border: 1px dashed #fbc5d2 !important;
-}
-
+.kanban-board { display: grid; grid-template-columns: repeat(6, 280px); gap: 16px; margin-bottom: 24px; align-items: stretch; overflow-x: auto; padding-bottom: 10px; }
+.kanban-col { background: #f8fafc; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; border: 1px solid transparent; transition: box-shadow .3s cubic-bezier(0.22, 1, 0.36, 1), background .3s ease, border-color .3s ease; height: auto; min-height: 0; }
+.kanban-col .board-cards-task { display: flex; flex-direction: column; gap: 10px; min-height: 40px; }
+.kanban-col[data-col="programado"], .kanban-col[data-col="bloqueado"] { background: #fef2f4 !important; border: 1px dashed #fbc5d2 !important; }
 .kanban-col-header { display:flex; align-items:center; gap:8px; padding-bottom:12px; border-bottom:2px solid #e2e8f0; margin-bottom:12px; flex-shrink: 0; }
 .kanban-col-header .dot { width:10px; height:10px; border-radius:50%; }
 .kanban-col-header .title { font-weight:700; font-size:11pt; color:var(--rtp-guinda); flex:1; }
 .kanban-col-header .count { background:#e2e8f0; color:#475569; padding:2px 10px; border-radius:999px; font-size:9.5pt; font-weight:700; }
 
-/* ============================================================
-   DISEÑO DE TARJETAS (igual que projects.php)
-   ============================================================ */
-.project-card {
-    background: white;
-    border-radius: 10px;
-    border: 1px solid #e2e8f0;
-    border-left: 4px solid var(--rtp-verde);
-    margin-bottom: 10px;
-    transition: transform .25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow .25s ease, border-color .25s ease, background .25s ease;
-    cursor: pointer;
-    position: relative;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    padding-left: 0;
-    will-change: transform;
-}
-.project-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 16px rgba(120, 190, 32, 0.2), 0 0 0 1px rgba(120, 190, 32, 0.35);
-    border-color: var(--rtp-verde);
-    background: #fbfff5;
-}
-.drag-handle {
-    position: absolute; left: 0; top: 0; bottom: 0; width: 20px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 4px; cursor: grab; z-index: 3; user-select: none;
-    padding: 0 0 0 4px; transition: padding-left .2s ease;
-}
+.project-card { background: white; border-radius: 10px; border: 1px solid #e2e8f0; border-left: 4px solid var(--rtp-verde); margin-bottom: 10px; transition: transform .25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow .25s ease, border-color .25s ease, background .25s ease; cursor: pointer; position: relative; overflow: hidden; display: flex; flex-direction: column; padding-left: 0; will-change: transform; }
+.project-card:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(120, 190, 32, 0.2), 0 0 0 1px rgba(120, 190, 32, 0.35); border-color: var(--rtp-verde); background: #fbfff5; }
+.drag-handle { position: absolute; left: 0; top: 0; bottom: 0; width: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: grab; z-index: 3; user-select: none; padding: 0 0 0 4px; transition: padding-left .2s ease; }
 .drag-handle:hover { padding-left: 6px; }
 .drag-handle:active { cursor: grabbing; }
-.drag-handle .bar {
-    display: block; width: 10px; height: 2px; background: #cbd5e1; border-radius: 2px;
-    transition: background .2s ease, width .2s ease, transform .2s ease;
-    transform-origin: left center;
-}
+.drag-handle .bar { display: block; width: 10px; height: 2px; background: #cbd5e1; border-radius: 2px; transition: background .2s ease, width .2s ease, transform .2s ease; transform-origin: left center; }
 .drag-handle:hover .bar { background: var(--rtp-verde); width: 12px; }
 .drag-handle:hover .bar-1 { transition-delay: 0ms; transform: scaleX(1.15) translateX(-1px); }
 .drag-handle:hover .bar-2 { transition-delay: 60ms; transform: scaleX(1.2) translateX(0); }
 .drag-handle:hover .bar-3 { transition-delay: 120ms; transform: scaleX(1.15) translateX(-1px); }
 
-.project-card.card-bloqueado {
-    border-left-color: #E5074C;
-    background: #fde8ec;
-    border-color: #fbd5de;
-    cursor: pointer;
-}
-.project-card.card-bloqueado:hover {
-    box-shadow: 0 6px 16px rgba(229, 7, 76, 0.25);
-    border-color: #E5074C;
-    background: #fde8ec;
-}
+.project-card.card-bloqueado { border-left-color: #E5074C; background: #fde8ec; border-color: #fbd5de; cursor: pointer; }
+.project-card.card-bloqueado:hover { box-shadow: 0 6px 16px rgba(229, 7, 76, 0.25); border-color: #E5074C; background: #fde8ec; }
 .project-card.card-programado { border-left-color: #F08217; background: #fff7ed; border-color: #fed7aa; }
 .project-card.card-programado:hover { box-shadow: 0 6px 16px rgba(240, 130, 23, 0.25); border-color: #F08217; background: #fff7ed; }
 
-.bloqueo-badge {
-    position: absolute; top: 8px; right: 8px; font-size: 11pt;
-    background: white; border-radius: 50%; width: 26px; height: 26px;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 2px 6px rgba(229, 7, 76, 0.3); z-index: 2;
-}
+.bloqueo-badge { position: absolute; top: 8px; right: 8px; font-size: 11pt; background: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(229, 7, 76, 0.3); z-index: 2; }
 .bloqueo-badge.badge-programado { box-shadow: 0 2px 6px rgba(240, 130, 23, 0.35); }
 
-.project-card-body {
-    padding: 12px 14px 10px 26px;
-    position: relative;
-    display: flex; align-items: center; gap: 12px;
-}
-.project-card.card-bloqueado .project-card-body,
-.project-card.card-programado .project-card-body {
-    padding-left: 14px;
-}
-.project-card-title {
-    font-weight: 600; color: var(--rtp-negro); font-size: 10.5pt; line-height: 1.3;
-    flex: 1; min-width: 0; padding-right: 30px;
-}
-.project-card.card-bloqueado .project-card-title,
-.project-card.card-programado .project-card-title { padding-right: 36px; }
-.project-card-pct-ring {
-    position: relative; width: 42px; height: 42px;
-    display: flex; align-items: center; justify-content: center;
-    cursor: help; flex-shrink: 0;
-}
+.project-card-body { padding: 12px 14px 10px 26px; position: relative; display: flex; align-items: center; gap: 12px; }
+.project-card.card-bloqueado .project-card-body, .project-card.card-programado .project-card-body { padding-left: 14px; }
+.project-card-title { font-weight: 600; color: var(--rtp-negro); font-size: 10.5pt; line-height: 1.3; flex: 1; min-width: 0; padding-right: 30px; }
+.project-card.card-bloqueado .project-card-title, .project-card.card-programado .project-card-title { padding-right: 36px; }
+.project-card-pct-ring { position: relative; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; cursor: help; flex-shrink: 0; }
 .project-card-pct-ring svg { position: absolute; top: 0; left: 0; transform: rotate(-90deg); }
-.project-card-pct-text {
-    position: relative; font-size: 8pt; font-weight: 700; color: var(--rtp-verde-dark); z-index: 1;
-}
+.project-card-pct-text { position: relative; font-size: 8pt; font-weight: 700; color: var(--rtp-verde-dark); z-index: 1; }
 
-.project-card-dates {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 14px 6px 26px;
-    font-size: 8.5pt;
-    border-top: 1px dashed #e2e8f0;
-}
-.project-card.card-bloqueado .project-card-dates,
-.project-card.card-programado .project-card-dates {
-    padding-left: 14px;
-}
-.project-card-dates .priority-dot {
-    width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0;
-}
-.project-card-dates .date-inicio,
-.project-card-dates .date-fin {
-    display: inline-flex; align-items: center; gap: 4px;
-    white-space: nowrap;
-}
+.project-card-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px 6px 26px; font-size: 8.5pt; border-top: 1px dashed #e2e8f0; }
+.project-card.card-bloqueado .project-card-dates, .project-card.card-programado .project-card-dates { padding-left: 14px; }
+.project-card-dates .priority-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.project-card-dates .date-inicio, .project-card-dates .date-fin { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .project-card-dates .date-inicio { color: #64748b; font-weight: 600; }
 .project-card-dates .date-fin { color: var(--rtp-gris); font-weight: 600; }
 
-.project-card-footer {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 8px 14px 10px 26px; border-top: 1px dashed #e2e8f0; background: #fafbfc;
-}
-.project-card.card-bloqueado .project-card-footer,
-.project-card.card-programado .project-card-footer {
-    padding-left: 14px;
-}
-.priority-dot {
-    width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0;
-}
-.project-card-responsables {
-    display: flex; align-items: center; gap: 6px;
-    padding: 2px 2px; max-width: 100%;
-    flex-shrink: 1;
-    overflow-x: auto; overflow-y: hidden;
-    scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent;
-}
+.project-card-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 14px 10px 26px; border-top: 1px dashed #e2e8f0; background: #fafbfc; }
+.project-card.card-bloqueado .project-card-footer, .project-card.card-programado .project-card-footer { padding-left: 14px; }
+.priority-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.project-card-responsables { display: flex; align-items: center; gap: 6px; padding: 2px 2px; max-width: 100%; flex-shrink: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
 .project-card-responsables::-webkit-scrollbar { height: 4px; }
 .project-card-responsables::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
 
-.project-card-avatar {
-    width: 28px; height: 28px; border-radius: 50%; background: var(--rtp-verde);
-    color: white; display: flex; align-items: center; justify-content: center;
-    font-weight: 700; font-size: 8pt; border: 2px solid white;
-    box-shadow: 0 2px 4px rgba(0,0,0,.12); flex-shrink: 0;
-    transition: transform .2s cubic-bezier(0.34, 1.56, 0.64, 1);
-    cursor: pointer;
-}
+.project-card-avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--rtp-verde); color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 8pt; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,.12); flex-shrink: 0; transition: transform .2s cubic-bezier(0.34, 1.56, 0.64, 1); cursor: pointer; }
 .project-card-avatar:hover { transform: scale(1.15); z-index: 2; position: relative; }
 .project-card.card-bloqueado .project-card-avatar { background: #E5074C; }
 .project-card.card-programado .project-card-avatar { background: #F08217; }
 
-.group-avatar {
-    background: #e2e8f0 !important;
-    color: #475569 !important;
-    font-size: 12pt !important;
-    border-color: #fff !important;
-    box-shadow: 0 2px 6px rgba(0,0,0,.15) !important;
-}
-.group-avatar:hover {
-    background: var(--rtp-verde) !important;
-    color: #fff !important;
-    transform: scale(1.1) !important;
-}
-.group-count {
-    font-size: 8.5pt;
-    font-weight: 700;
-    color: #64748b;
-    background: #f1f5f9;
-    padding: 2px 6px;
-    border-radius: 999px;
-    border: 1px solid #e2e8f0;
-}
+.group-avatar { background: #e2e8f0 !important; color: #475569 !important; font-size: 12pt !important; border-color: #fff !important; box-shadow: 0 2px 6px rgba(0,0,0,.15) !important; }
+.group-avatar:hover { background: var(--rtp-verde) !important; color: #fff !important; transform: scale(1.1) !important; }
+.group-count { font-size: 8.5pt; font-weight: 700; color: #64748b; background: #f1f5f9; padding: 2px 6px; border-radius: 999px; border: 1px solid #e2e8f0; }
 
-.sin-responsable-btn {
-    font-size: 8.5pt; font-weight: 700; color: var(--rtp-verde-dark);
-    background: #ecf9d9; padding: 4px 10px; border-radius: 999px;
-    border: 1.5px dashed var(--rtp-verde); cursor: pointer; white-space: nowrap;
-    transition: all .2s ease; display: flex; align-items: center; justify-content: center;
-}
-.sin-responsable-btn:hover {
-    background: var(--rtp-verde); color: #fff; transform: translateY(-1px);
-    box-shadow: 0 4px 10px rgba(120,190,32,.3);
-}
-.sin-responsable-txt {
-    color: #94a3b8; font-size: 8pt; font-weight: 700;
-    background: #f1f5f9; width: 28px; height: 28px; border-radius: 50%;
-    display: flex; align-items: center; justify-content: center; border: 2px solid #fff;
-}
+.sin-responsable-btn { font-size: 8.5pt; font-weight: 700; color: var(--rtp-verde-dark); background: #ecf9d9; padding: 4px 10px; border-radius: 999px; border: 1.5px dashed var(--rtp-verde); cursor: pointer; white-space: nowrap; transition: all .2s ease; display: flex; align-items: center; justify-content: center; }
+.sin-responsable-btn:hover { background: var(--rtp-verde); color: #fff; transform: translateY(-1px); box-shadow: 0 4px 10px rgba(120,190,32,.3); }
+.sin-responsable-txt { color: #94a3b8; font-size: 8pt; font-weight: 700; background: #f1f5f9; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; }
 
 .project-card.hidden { display:none; }
 
-.project-card.drag-ghost {
-    position: fixed !important; pointer-events: none !important; z-index: 9999 !important;
-    margin: 0 !important; opacity: 1; transform: scale(1.05) !important;
-    box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.5), 0 24px 52px rgba(120, 190, 32, 0.5), 0 10px 24px rgba(0, 0, 0, 0.22) !important;
-    border: 2px solid #78BE20 !important;
-    background: #fbfff5 !important;
-    cursor: grabbing;
-}
+.project-card.drag-ghost { position: fixed !important; pointer-events: none !important; z-index: 9999 !important; margin: 0 !important; opacity: 1; transform: scale(1.05) !important; box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.5), 0 24px 52px rgba(120, 190, 32, 0.5), 0 10px 24px rgba(0, 0, 0, 0.22) !important; border: 2px solid #78BE20 !important; background: #fbfff5 !important; cursor: grabbing; }
 .project-card.drag-origin { display: none; }
+@keyframes columnaBrilloPulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(120, 190, 32, 0.25), 0 0 32px rgba(120, 190, 32, 0.35), 0 0 60px rgba(120, 190, 32, 0.15); border-color: rgba(120, 190, 32, 0.55); } 50% { box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.35), 0 0 42px rgba(120, 190, 32, 0.5), 0 0 80px rgba(120, 190, 32, 0.25); border-color: rgba(120, 190, 32, 0.85); } }
 
-/* ============================================================
-   BRILLO DE COLUMNA AL ARRASTRAR
-   ============================================================ */
-@keyframes columnaBrilloPulse {
-    0%, 100% {
-        box-shadow: 0 0 0 2px rgba(120, 190, 32, 0.25),
-                    0 0 32px rgba(120, 190, 32, 0.35),
-                    0 0 60px rgba(120, 190, 32, 0.15);
-        border-color: rgba(120, 190, 32, 0.55);
-    }
-    50% {
-        box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.35),
-                    0 0 42px rgba(120, 190, 32, 0.5),
-                    0 0 80px rgba(120, 190, 32, 0.25);
-        border-color: rgba(120, 190, 32, 0.85);
-    }
-}
+.kanban-col.drag-over-target-task { background: #fbfef5 !important; border: 1px solid rgba(120, 190, 32, 0.55) !important; animation: columnaBrilloPulse 1.6s ease-in-out infinite; z-index: 2; }
 
-.kanban-col.drag-over-target-task {
-    background: #fbfef5 !important;
-    border: 1px solid rgba(120, 190, 32, 0.55) !important;
-    animation: columnaBrilloPulse 1.6s ease-in-out infinite;
-    z-index: 2;
-}
-
-.drag-placeholder-task {
-    border-radius: 10px;
-    border: none;
-    background: linear-gradient(135deg, #ffffff 0%, #f4ffdf 35%, #e3f7c2 70%, #cdefa0 100%);
-    box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.18), 0 4px 18px rgba(120, 190, 32, 0.25), inset 0 0 24px rgba(120, 190, 32, 0.12);
-    position: relative; flex-shrink: 0; overflow: hidden;
-    animation: placeholderPulseTask 1.8s ease-in-out infinite;
-    transition: height .25s cubic-bezier(0.22, 1, 0.36, 1);
-    margin-bottom: 10px;
-}
-.drag-placeholder-task::before {
-    content: ''; position: absolute; inset: 0; border-radius: 10px;
-    background: radial-gradient(circle at 30% 40%, rgba(120, 190, 32, 0.22) 0%, rgba(120, 190, 32, 0.08) 40%, transparent 75%);
-    pointer-events: none; animation: placeholderGlowTask 2.4s ease-in-out infinite;
-}
-.drag-placeholder-task::after {
-    content: ''; position: absolute; top: 0; left: -60%; width: 60%; height: 100%;
-    background: linear-gradient(100deg, transparent 0%, rgba(255, 255, 255, 0.7) 45%, rgba(255, 255, 255, 0.95) 50%, rgba(255, 255, 255, 0.7) 55%, transparent 100%);
-    transform: skewX(-20deg); animation: placeholderShimmerTask 2.8s ease-in-out infinite; pointer-events: none;
-}
-@keyframes placeholderPulseTask {
-    0%, 100% { box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.18), 0 4px 18px rgba(120, 190, 32, 0.25), inset 0 0 24px rgba(120, 190, 32, 0.12); }
-    50% { box-shadow: 0 0 0 6px rgba(120, 190, 32, 0.1), 0 6px 26px rgba(120, 190, 32, 0.4), inset 0 0 34px rgba(120, 190, 32, 0.22); }
-}
+.drag-placeholder-task { border-radius: 10px; border: none; background: linear-gradient(135deg, #ffffff 0%, #f4ffdf 35%, #e3f7c2 70%, #cdefa0 100%); box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.18), 0 4px 18px rgba(120, 190, 32, 0.25), inset 0 0 24px rgba(120, 190, 32, 0.12); position: relative; flex-shrink: 0; overflow: hidden; animation: placeholderPulseTask 1.8s ease-in-out infinite; transition: height .25s cubic-bezier(0.22, 1, 0.36, 1); margin-bottom: 10px; }
+.drag-placeholder-task::before { content: ''; position: absolute; inset: 0; border-radius: 10px; background: radial-gradient(circle at 30% 40%, rgba(120, 190, 32, 0.22) 0%, rgba(120, 190, 32, 0.08) 40%, transparent 75%); pointer-events: none; animation: placeholderGlowTask 2.4s ease-in-out infinite; }
+.drag-placeholder-task::after { content: ''; position: absolute; top: 0; left: -60%; width: 60%; height: 100%; background: linear-gradient(100deg, transparent 0%, rgba(255, 255, 255, 0.7) 45%, rgba(255, 255, 255, 0.95) 50%, rgba(255, 255, 255, 0.7) 55%, transparent 100%); transform: skewX(-20deg); animation: placeholderShimmerTask 2.8s ease-in-out infinite; pointer-events: none; }
+@keyframes placeholderPulseTask { 0%, 100% { box-shadow: 0 0 0 3px rgba(120, 190, 32, 0.18), 0 4px 18px rgba(120, 190, 32, 0.25), inset 0 0 24px rgba(120, 190, 32, 0.12); } 50% { box-shadow: 0 0 0 6px rgba(120, 190, 32, 0.1), 0 6px 26px rgba(120, 190, 32, 0.4), inset 0 0 34px rgba(120, 190, 32, 0.22); } }
 @keyframes placeholderGlowTask { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
 @keyframes placeholderShimmerTask { 0% { left: -60%; } 55% { left: 120%; } 100% { left: 120%; } }
 
-/* ============================================================
-   ANIMACIÓN DROP-SUCCESS (rebote/respiración al soltar tarjeta)
-   ============================================================ */
-.project-card.drop-success {
-    animation: dropSuccess .9s cubic-bezier(0.34, 1.56, 0.64, 1);
-    border-color: var(--rtp-verde) !important;
-    z-index: 10;
-}
-@keyframes dropSuccess {
-    0% {
-        background: #ecf9d9;
-        box-shadow: 0 0 0 8px rgba(120, 190, 32, 0.7), 0 0 48px rgba(120, 190, 32, 0.9);
-        transform: scale(1.06);
-    }
-    35% {
-        background: #f4ffdf;
-        box-shadow: 0 0 0 4px rgba(120, 190, 32, 0.4), 0 0 24px rgba(120, 190, 32, 0.5);
-        transform: scale(0.98);
-    }
-    55% { transform: scale(1.02); }
-    75% { transform: scale(0.995); }
-    100% {
-        background: white;
-        box-shadow: 0 0 0 0 rgba(120, 190, 32, 0), 0 0 0 rgba(120, 190, 32, 0);
-        transform: scale(1);
-    }
-}
+.project-card.drop-success { animation: dropSuccess .9s cubic-bezier(0.34, 1.56, 0.64, 1); border-color: var(--rtp-verde) !important; z-index: 10; }
+@keyframes dropSuccess { 0% { background: #ecf9d9; box-shadow: 0 0 0 8px rgba(120, 190, 32, 0.7), 0 0 48px rgba(120, 190, 32, 0.9); transform: scale(1.06); } 35% { background: #f4ffdf; box-shadow: 0 0 0 4px rgba(120, 190, 32, 0.4), 0 0 24px rgba(120, 190, 32, 0.5); transform: scale(0.98); } 55% { transform: scale(1.02); } 75% { transform: scale(0.995); } 100% { background: white; box-shadow: 0 0 0 0 rgba(120, 190, 32, 0), 0 0 0 rgba(120, 190, 32, 0); transform: scale(1); } }
 
 .members-card { background:#fff; border-radius:12px; padding:20px 24px; box-shadow:0 2px 8px rgba(0,0,0,.05); margin-top:20px; }
 .members-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
@@ -932,560 +716,153 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 .prioridad-picker-opcion[data-prio="alta"]:hover { background:#fff3e0; color:#9a3412; }
 .prioridad-picker-opcion[data-prio="critica"]:hover { background:#fde8ec; color:#991b1b; }
 
-/* ============================================================
-   MODAL DE RESUMEN DE USUARIO (SCROLL CORREGIDO)
-   ============================================================ */
-#modalResumenUsuario {
-    padding: 15px;
-    align-items: center;
-    justify-content: center;
-}
-#modalResumenUsuario .modal-content {
-    max-width: 920px;
-    width: 100%;
-    max-height: 95vh;
-    padding: 0;
-    border-radius: 20px;
-    border-top: none;
-    display: block;
-    overflow-y: auto;
-    overflow-x: hidden;
-    box-shadow: 0 25px 80px rgba(0,0,0,0.25);
-    scrollbar-width: auto;
-    scrollbar-color: #78BE20 #f1f5f9;
-}
+#modalResumenUsuario { padding: 15px; align-items: center; justify-content: center; }
+#modalResumenUsuario .modal-content { max-width: 920px; width: 100%; max-height: 95vh; padding: 0; border-radius: 20px; border-top: none; display: block; overflow-y: auto; overflow-x: hidden; box-shadow: 0 25px 80px rgba(0,0,0,0.25); scrollbar-width: auto; scrollbar-color: #78BE20 #f1f5f9; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar { width: 14px; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 8px; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar-thumb { background: #78BE20; border-radius: 8px; border: 3px solid #f1f5f9; transition: background .2s ease; }
 #modalResumenUsuario .modal-content::-webkit-scrollbar-thumb:hover { background: #5fa015; }
-
-#modalResumenUsuario .close {
-    z-index: 10;
-    color: #fff;
-    text-shadow: 0 2px 4px rgba(0,0,0,0.3);
-    font-size: 28pt;
-    position: absolute;
-    top: 10px;
-    right: 16px;
-    opacity: 0.8;
-}
+#modalResumenUsuario .close { z-index: 10; color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.3); font-size: 28pt; position: absolute; top: 10px; right: 16px; opacity: 0.8; }
 #modalResumenUsuario .close:hover { opacity: 1; }
 
-.resumen-hero {
-    background: linear-gradient(135deg, var(--rtp-guinda) 0%, #5a0f24 100%);
-    padding: 24px 36px 32px;
-    color: #fff;
-    position: relative;
-}
-.resumen-hero::after {
-    content: '';
-    position: absolute;
-    bottom: -1px; left: 0; right: 0; height: 24px;
-    background: #fff;
-    border-radius: 24px 24px 0 0;
-}
+.resumen-hero { background: linear-gradient(135deg, var(--rtp-guinda) 0%, #5a0f24 100%); padding: 24px 36px 32px; color: #fff; position: relative; }
+.resumen-hero::after { content: ''; position: absolute; bottom: -1px; left: 0; right: 0; height: 24px; background: #fff; border-radius: 24px 24px 0 0; }
 .resumen-hero-inner { display: flex; align-items: center; gap: 24px; position: relative; z-index: 2; }
-.resumen-user-avatar-big {
-    width: 80px; height: 80px; border-radius: 50%;
-    background: #fff;
-    display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 24pt; color: var(--rtp-guinda);
-    box-shadow: 0 6px 18px rgba(0,0,0,0.3);
-    border: 3px solid rgba(255,255,255,0.5);
-    flex-shrink: 0;
-}
+.resumen-user-avatar-big { width: 80px; height: 80px; border-radius: 50%; background: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 24pt; color: var(--rtp-guinda); box-shadow: 0 6px 18px rgba(0,0,0,0.3); border: 3px solid rgba(255,255,255,0.5); flex-shrink: 0; }
 .resumen-user-meta { flex: 1; min-width: 0; }
-.resumen-user-name-big {
-    font-size: 18pt; font-weight: 800; margin-bottom: 4px; line-height: 1.2;
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-}
+.resumen-user-name-big { font-size: 18pt; font-weight: 800; margin-bottom: 4px; line-height: 1.2; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .resumen-user-email-big { font-size: 11pt; color: rgba(255,255,255,0.85); word-break: break-all; margin-bottom: 8px; }
-.resumen-rol-badge {
-    background: rgba(255,255,255,0.2);
-    color: #fff;
-    padding: 4px 12px;
-    border-radius: 999px;
-    font-size: 9pt;
-    font-weight: 700;
-    text-transform: capitalize;
-}
-
+.resumen-rol-badge { background: rgba(255,255,255,0.2); color: #fff; padding: 4px 12px; border-radius: 999px; font-size: 9pt; font-weight: 700; text-transform: capitalize; }
 .resumen-body { padding: 0 36px 24px; }
-
-.resumen-dashboard {
-    display: grid;
-    grid-template-columns: 200px 1fr;
-    gap: 24px;
-    align-items: center;
-    margin-top: -10px;
-    margin-bottom: 24px;
-}
-.resumen-progress-card {
-    background: #f8fafc;
-    border-radius: 14px;
-    padding: 20px;
-    display: flex; flex-direction: column; align-items: center;
-    border: 1px solid #e2e8f0;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.02);
-}
+.resumen-dashboard { display: grid; grid-template-columns: 200px 1fr; gap: 24px; align-items: center; margin-top: -10px; margin-bottom: 24px; }
+.resumen-progress-card { background: #f8fafc; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; align-items: center; border: 1px solid #e2e8f0; box-shadow: 0 2px 8px rgba(0,0,0,0.02); }
 .resumen-progress-ring-big { position: relative; width: 120px; height: 120px; display: flex; align-items: center; justify-content: center; }
 .resumen-progress-ring-big svg { position: absolute; top: 0; left: 0; width: 120px; height: 120px; transform: rotate(-90deg); }
 .resumen-progress-text-big { position: relative; font-size: 22pt; font-weight: 800; z-index: 1; }
 .resumen-progress-label { font-size: 9pt; color: #64748b; text-transform: uppercase; font-weight: 700; margin-top: 10px; text-align: center; }
-
-.resumen-stats-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
-}
-.resumen-stat-card {
-    background: #fff;
-    border-radius: 10px;
-    padding: 16px 12px;
-    text-align: center;
-    border: 1px solid #e2e8f0;
-    border-left-width: 4px;
-    transition: all .2s ease;
-    cursor: pointer;
-    user-select: none;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.02);
-}
-.resumen-stat-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 16px rgba(0,0,0,0.06);
-    border-color: #cbd5e1;
-}
-.resumen-stat-card.filtro-activo {
-    background: #f8fafc;
-    box-shadow: inset 0 0 0 2px var(--rtp-guinda);
-    border-color: var(--rtp-guinda);
-}
+.resumen-stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.resumen-stat-card { background: #fff; border-radius: 10px; padding: 16px 12px; text-align: center; border: 1px solid #e2e8f0; border-left-width: 4px; transition: all .2s ease; cursor: pointer; user-select: none; box-shadow: 0 2px 4px rgba(0,0,0,0.02); }
+.resumen-stat-card:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,0.06); border-color: #cbd5e1; }
+.resumen-stat-card.filtro-activo { background: #f8fafc; box-shadow: inset 0 0 0 2px var(--rtp-guinda); border-color: var(--rtp-guinda); }
 .resumen-stat-num { display: block; font-size: 18pt; font-weight: 800; line-height: 1; margin-bottom: 6px; }
 .resumen-stat-lbl { display: block; font-size: 8.5pt; color: #64748b; text-transform: uppercase; font-weight: 700; }
-
-.resumen-alertas-section {
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 18px;
-    margin-bottom: 20px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.02);
-}
-.resumen-alertas-title {
-    font-size: 11pt; font-weight: 800; color: var(--rtp-guinda);
-    text-transform: uppercase; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;
-}
-.resumen-alerta-item {
-    display: flex; align-items: center; gap: 12px;
-    padding: 12px 14px;
-    background: #fff7ed;
-    border-radius: 8px;
-    border-left: 4px solid #F08217;
-    margin-bottom: 8px;
-    font-size: 10.5pt;
-}
+.resumen-alertas-section { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 20px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); }
+.resumen-alertas-title { font-size: 11pt; font-weight: 800; color: var(--rtp-guinda); text-transform: uppercase; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+.resumen-alerta-item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: #fff7ed; border-radius: 8px; border-left: 4px solid #F08217; margin-bottom: 8px; font-size: 10.5pt; }
 .resumen-alerta-item.bloqueo { background: #fde8ec; border-left-color: #E5074C; }
 .resumen-alerta-item.vencida { background: #fef2f2; border-left-color: #dc2626; }
 .resumen-alerta-txt { flex: 1; color: var(--rtp-negro); font-weight: 600; line-height: 1.3; }
 .resumen-alerta-txt span { display: block; font-size: 9pt; color: #64748b; font-weight: 400; margin-top: 2px; }
 .resumen-alertas-vacio { text-align: center; color: #027a35; font-weight: 600; padding: 12px; font-size: 10.5pt; background: #f0faf1; border-radius: 8px; border: 1px dashed #a7f3d0; }
-
 .resumen-actividades-section { margin-top: 6px; }
-.resumen-actividades-header {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 12px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid #e2e8f0;
-}
-.resumen-actividades-header h3 {
-    margin: 0; font-size: 11pt; font-weight: 800; color: var(--rtp-guinda);
-    text-transform: uppercase;
-}
-.resumen-actividades-count {
-    background: #ecf9d9; color: var(--rtp-verde-dark);
-    padding: 4px 12px; border-radius: 999px; font-size: 9pt; font-weight: 700;
-}
-.btn-ver-todas {
-    background: #f1f5f9; color: #475569; border: none; padding: 4px 12px; border-radius: 999px; font-size: 9pt; font-weight: 700; cursor: pointer; transition: all .15s;
-}
+.resumen-actividades-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0; }
+.resumen-actividades-header h3 { margin: 0; font-size: 11pt; font-weight: 800; color: var(--rtp-guinda); text-transform: uppercase; }
+.resumen-actividades-count { background: #ecf9d9; color: var(--rtp-verde-dark); padding: 4px 12px; border-radius: 999px; font-size: 9pt; font-weight: 700; }
+.btn-ver-todas { background: #f1f5f9; color: #475569; border: none; padding: 4px 12px; border-radius: 999px; font-size: 9pt; font-weight: 700; cursor: pointer; transition: all .15s; }
 .btn-ver-todas:hover { background: #e2e8f0; color: var(--rtp-guinda); }
-
-.resumen-acts-list {
-    display: flex; flex-direction: column; gap: 10px;
-    padding-right: 4px;
-}
-.resumen-act-item {
-    display: flex; align-items: center; gap: 12px;
-    padding: 12px 16px;
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-left-width: 4px;
-    border-radius: 10px;
-    transition: transform .15s ease, box-shadow .15s ease;
-}
+.resumen-acts-list { display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.resumen-act-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: #fff; border: 1px solid #e2e8f0; border-left-width: 4px; border-radius: 10px; transition: transform .15s ease, box-shadow .15s ease; }
 .resumen-act-item:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
 .resumen-act-info { flex: 1; min-width: 0; }
 .resumen-act-title { font-size: 10.5pt; font-weight: 700; color: var(--rtp-negro); margin-bottom: 2px; }
 .resumen-act-meta { font-size: 8.5pt; color: #64748b; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.resumen-act-pct {
-    background: #ecf9d9; color: var(--rtp-verde-dark);
-    padding: 4px 10px; border-radius: 999px;
-    font-size: 9.5pt; font-weight: 800; white-space: nowrap;
-}
-.resumen-empty-acts {
-    background: #f8fafc;
-    padding: 30px 20px;
-    border-radius: 10px;
-    text-align: center;
-    color: #94a3b8;
-    font-style: italic;
-    font-size: 10.5pt;
-    border: 2px dashed #e2e8f0;
-}
+.resumen-act-pct { background: #ecf9d9; color: var(--rtp-verde-dark); padding: 4px 10px; border-radius: 999px; font-size: 9.5pt; font-weight: 800; white-space: nowrap; }
+.resumen-empty-acts { background: #f8fafc; padding: 30px 20px; border-radius: 10px; text-align: center; color: #94a3b8; font-style: italic; font-size: 10.5pt; border: 2px dashed #e2e8f0; }
 .resumen-empty-acts .icon { font-size: 26pt; display: block; margin-bottom: 10px; }
 .resumen-footer { padding: 14px 36px; border-top: 1px solid #e2e8f0; background: #fff; }
+@media (max-width: 800px) { .resumen-dashboard { grid-template-columns: 1fr; gap: 16px; margin-top: 0; } .resumen-progress-card { flex-direction: row; justify-content: center; gap: 16px; padding: 16px; } .resumen-progress-ring-big { width: 80px; height: 80px; } .resumen-progress-ring-big svg { width: 80px; height: 80px; } .resumen-progress-text-big { font-size: 16pt; } .resumen-hero { padding: 20px 24px 28px; } .resumen-body, .resumen-footer { padding-left: 20px; padding-right: 20px; } .resumen-stats-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; } }
 
-@media (max-width: 800px) {
-    .resumen-dashboard { grid-template-columns: 1fr; gap: 16px; margin-top: 0; }
-    .resumen-progress-card { flex-direction: row; justify-content: center; gap: 16px; padding: 16px; }
-    .resumen-progress-ring-big { width: 80px; height: 80px; }
-    .resumen-progress-ring-big svg { width: 80px; height: 80px; }
-    .resumen-progress-text-big { font-size: 16pt; }
-    .resumen-hero { padding: 20px 24px 28px; }
-    .resumen-body, .resumen-footer { padding-left: 20px; padding-right: 20px; }
-    .resumen-stats-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-}
-
-#modalDragProgramado .modal-content {
-    max-width: 540px;
-    border-top: 5px solid #F08217;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalDragProgramado h2 {
-    color: #F08217;
-    font-size: 16pt;
-    margin: 0 0 6px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalDragProgramado .drag-sub {
-    color: #78350f;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #fff7ed;
-    border-left: 4px solid #F08217;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+#modalDragProgramado .modal-content { max-width: 540px; border-top: 5px solid #F08217; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalDragProgramado h2 { color: #F08217; font-size: 16pt; margin: 0 0 6px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalDragProgramado .drag-sub { color: #78350f; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #fff7ed; border-left: 4px solid #F08217; border-radius: 10px; padding: 14px 16px; }
 #modalDragProgramado .drag-sub b { color: #c2410c; }
-#modalDragProgramado .drag-aviso {
-    background: #fef3c7;
-    color: #78350f;
-    border-left: 4px solid #F08217;
-    border-radius: 8px;
-    padding: 12px 14px;
-    font-size: 10pt;
-    line-height: 1.5;
-    margin-bottom: 16px;
-}
+#modalDragProgramado .drag-aviso { background: #fef3c7; color: #78350f; border-left: 4px solid #F08217; border-radius: 8px; padding: 12px 14px; font-size: 10pt; line-height: 1.5; margin-bottom: 16px; }
 #modalDragProgramado .drag-aviso b { color: #9a3412; }
-#modalDragProgramado .drag-countdown-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    width: 100%;
-    padding: 13px 18px;
-    border-radius: 10px;
-    border: none;
-    font-family: inherit;
-    font-size: 11pt;
-    font-weight: 700;
-    background: #e2e8f0;
-    color: #94a3b8;
-    cursor: not-allowed;
-    transition: all .25s ease;
-    margin-bottom: 14px;
-}
-#modalDragProgramado .drag-countdown-btn.ready {
-    background: #F08217;
-    color: #fff;
-    cursor: pointer;
-    box-shadow: 0 6px 16px rgba(240,130,23,.4);
-}
-#modalDragProgramado .drag-countdown-btn.ready:hover {
-    background: #d97412;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(240,130,23,.55);
-}
-#modalDragProgramado .drag-fecha-wrap {
-    display: none;
-    background: #f8fafc;
-    border-left: 4px solid #F08217;
-    border-radius: 10px;
-    padding: 16px;
-    margin-top: 4px;
-}
+#modalDragProgramado .drag-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalDragProgramado .drag-countdown-btn.ready { background: #F08217; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(240,130,23,.4); }
+#modalDragProgramado .drag-countdown-btn.ready:hover { background: #d97412; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(240,130,23,.55); }
+#modalDragProgramado .drag-fecha-wrap { display: none; background: #f8fafc; border-left: 4px solid #F08217; border-radius: 10px; padding: 16px; margin-top: 4px; }
 #modalDragProgramado .drag-fecha-wrap.visible { display: block; animation: slideDownPrio .2s ease; }
-#modalDragProgramado .drag-fecha-wrap label {
-    display: block;
-    font-size: 10.5pt;
-    color: #475569;
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-#modalDragProgramado .drag-fecha-wrap input {
-    width: 100%;
-    padding: 12px 14px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 9px;
-    font-size: 12pt;
-    font-family: inherit;
-    color: var(--rtp-negro);
-    box-sizing: border-box;
-}
-#modalDragProgramado .drag-fecha-wrap input:focus {
-    outline: none;
-    border-color: #F08217;
-    box-shadow: 0 0 0 3px rgba(240,130,23,.18);
-}
-#modalDragProgramado .drag-fecha-hint {
-    font-size: 9.5pt;
-    color: #94a3b8;
-    margin-top: 6px;
-    line-height: 1.4;
-}
-#modalDragProgramado .drag-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalDragProgramado .drag-fecha-wrap label { display: block; font-size: 10.5pt; color: #475569; font-weight: 600; margin-bottom: 8px; }
+#modalDragProgramado .drag-fecha-wrap input { width: 100%; padding: 12px 14px; border: 1.5px solid #e2e8f0; border-radius: 9px; font-size: 12pt; font-family: inherit; color: var(--rtp-negro); box-sizing: border-box; }
+#modalDragProgramado .drag-fecha-wrap input:focus { outline: none; border-color: #F08217; box-shadow: 0 0 0 3px rgba(240,130,23,.18); }
+#modalDragProgramado .drag-fecha-hint { font-size: 9.5pt; color: #94a3b8; margin-top: 6px; line-height: 1.4; }
+#modalDragProgramado .drag-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalDragProgramado .drag-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalDragProgramado .btn-confirmar-programar {
-    background: #F08217 !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalDragProgramado .btn-confirmar-programar:hover {
-    background: #d97412 !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(240,130,23,.4);
-}
-#modalDragProgramado .btn-confirmar-programar:disabled {
-    background: #f1f5f9 !important;
-    color: #94a3b8 !important;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-}
+#modalDragProgramado .btn-confirmar-programar { background: #F08217 !important; color: #fff !important; border: none !important; }
+#modalDragProgramado .btn-confirmar-programar:hover { background: #d97412 !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(240,130,23,.4); }
+#modalDragProgramado .btn-confirmar-programar:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
 
-#modalDragBloqueado .modal-content {
-    max-width: 520px;
-    border-top: 5px solid #E5074C;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalDragBloqueado h2 {
-    color: #E5074C;
-    font-size: 16pt;
-    margin: 0 0 8px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalDragBloqueado .drag-sub {
-    color: #991b1b;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #fde8ec;
-    border-left: 4px solid #E5074C;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+#modalDragBloqueado .modal-content { max-width: 520px; border-top: 5px solid #E5074C; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalDragBloqueado h2 { color: #E5074C; font-size: 16pt; margin: 0 0 8px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalDragBloqueado .drag-sub { color: #991b1b; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #fde8ec; border-left: 4px solid #E5074C; border-radius: 10px; padding: 14px 16px; }
 #modalDragBloqueado .drag-sub b { color: #E5074C; }
-#modalDragBloqueado .drag-motivo-wrap {
-    display: none;
-    margin-top: 6px;
-}
+#modalDragBloqueado .drag-motivo-wrap { display: none; margin-top: 6px; }
 #modalDragBloqueado .drag-motivo-wrap.visible { display: block; animation: slideDownPrio .2s ease; }
-#modalDragBloqueado .drag-motivo-wrap label {
-    display: block;
-    font-size: 10.5pt;
-    color: #475569;
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-#modalDragBloqueado textarea {
-    width: 100%;
-    padding: 12px 14px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 9px;
-    font-size: 11pt;
-    font-family: inherit;
-    min-height: 90px;
-    resize: vertical;
-    box-sizing: border-box;
-    color: var(--rtp-negro);
-}
-#modalDragBloqueado textarea:focus {
-    outline: none;
-    border-color: #E5074C;
-    box-shadow: 0 0 0 3px rgba(229,7,76,.18);
-}
-#modalDragBloqueado .drag-motivo-error {
-    display: none;
-    background: #fde8ec;
-    color: #991b1b;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 10pt;
-    margin-top: 10px;
-    border-left: 4px solid #E5074C;
-}
+#modalDragBloqueado .drag-motivo-wrap label { display: block; font-size: 10.5pt; color: #475569; font-weight: 600; margin-bottom: 8px; }
+#modalDragBloqueado textarea { width: 100%; padding: 12px 14px; border: 1.5px solid #e2e8f0; border-radius: 9px; font-size: 11pt; font-family: inherit; min-height: 90px; resize: vertical; box-sizing: border-box; color: var(--rtp-negro); }
+#modalDragBloqueado textarea:focus { outline: none; border-color: #E5074C; box-shadow: 0 0 0 3px rgba(229,7,76,.18); }
+#modalDragBloqueado .drag-motivo-error { display: none; background: #fde8ec; color: #991b1b; padding: 10px 14px; border-radius: 8px; font-size: 10pt; margin-top: 10px; border-left: 4px solid #E5074C; }
 #modalDragBloqueado .drag-motivo-error.visible { display: block; }
-#modalDragBloqueado .drag-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalDragBloqueado .drag-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalDragBloqueado .drag-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalDragBloqueado .btn-si-bloquear {
-    background: #E5074C !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalDragBloqueado .btn-si-bloquear:hover {
-    background: #b8063c !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(229,7,76,.45);
-}
-#modalDragBloqueado .btn-confirmar-bloqueo {
-    background: #E5074C !important;
-    color: #fff !important;
-    border: none !important;
-    display: none;
-}
+#modalDragBloqueado .btn-si-bloquear { background: #E5074C !important; color: #fff !important; border: none !important; }
+#modalDragBloqueado .btn-si-bloquear:hover { background: #b8063c !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(229,7,76,.45); }
+#modalDragBloqueado .btn-confirmar-bloqueo { background: #E5074C !important; color: #fff !important; border: none !important; display: none; }
 #modalDragBloqueado .btn-confirmar-bloqueo.visible { display: inline-flex; align-items: center; justify-content: center; }
-#modalDragBloqueado .btn-confirmar-bloqueo:hover {
-    background: #b8063c !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(229,7,76,.45);
-}
+#modalDragBloqueado .btn-confirmar-bloqueo:hover { background: #b8063c !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(229,7,76,.45); }
 
-#modalAperturarActividad .modal-content {
-    max-width: 520px;
-    border-top: 5px solid #266cb4;
-    padding: 28px 30px 24px;
-    border-radius: 16px;
-    box-shadow: 0 25px 70px rgba(0,0,0,.28);
-}
-#modalAperturarActividad h2 {
-    color: #266cb4;
-    font-size: 16pt;
-    margin: 0 0 8px 0;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-#modalAperturarActividad .apertura-sub {
-    color: #1e3a5f;
-    font-size: 10.5pt;
-    line-height: 1.6;
-    margin-bottom: 18px;
-    background: #eef6fd;
-    border-left: 4px solid #266cb4;
-    border-radius: 10px;
-    padding: 14px 16px;
-}
+#modalAperturarActividad .modal-content { max-width: 540px; border-top: 5px solid #266cb4; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); transition: border-top-color .2s ease; }
+#modalAperturarActividad h2 { color: #266cb4; font-size: 16pt; margin: 0 0 8px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; transition: color .2s ease; }
+#modalAperturarActividad .apertura-sub { color: #1e3a5f; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #eef6fd; border-left: 4px solid #266cb4; border-radius: 10px; padding: 14px 16px; transition: all .2s ease; }
 #modalAperturarActividad .apertura-sub b { color: #266cb4; }
-#modalAperturarActividad .apertura-countdown-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    width: 100%;
-    padding: 13px 18px;
-    border-radius: 10px;
-    border: none;
-    font-family: inherit;
-    font-size: 11pt;
-    font-weight: 700;
-    background: #e2e8f0;
-    color: #94a3b8;
-    cursor: not-allowed;
-    transition: all .25s ease;
-    margin-bottom: 14px;
-}
-#modalAperturarActividad .apertura-countdown-btn.ready {
-    background: #266cb4;
-    color: #fff;
-    cursor: pointer;
-    box-shadow: 0 6px 16px rgba(38,108,180,.4);
-}
-#modalAperturarActividad .apertura-countdown-btn.ready:hover {
-    background: #1f5a97;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(38,108,180,.55);
-}
-#modalAperturarActividad .apertura-acciones {
-    display: flex;
-    gap: 10px;
-    margin-top: 20px;
-    padding-top: 18px;
-    border-top: 1px solid #e2e8f0;
-}
+#modalAperturarActividad .apertura-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalAperturarActividad .apertura-countdown-btn.ready { background: #266cb4; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(38,108,180,.4); }
+#modalAperturarActividad .apertura-countdown-btn.ready:hover { background: #1f5a97; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(38,108,180,.55); }
+#modalAperturarActividad .apertura-fecha-wrap { display: none; background: #f8fafc; border-left: 4px solid #266cb4; border-radius: 10px; padding: 16px; margin-top: 8px; margin-bottom: 14px; transition: all .2s ease; }
+#modalAperturarActividad .apertura-fecha-wrap.visible { display: block; animation: slideDownPrio .2s ease; }
+#modalAperturarActividad .apertura-fecha-titulo { font-size: 10pt; font-weight: 700; color: #266cb4; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 10px; }
+#modalAperturarActividad .fecha-radio-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: all .15s ease; margin-bottom: 6px; border: 1.5px solid transparent; background: #fff; }
+#modalAperturarActividad .fecha-radio-option:hover { background: #eef6fd; border-color: #c7dff5; }
+#modalAperturarActividad .fecha-radio-option input[type="radio"] { margin-top: 3px; accent-color: #266cb4; cursor: pointer; flex-shrink: 0; }
+#modalAperturarActividad .fecha-radio-option label { flex: 1; cursor: pointer; font-size: 10.5pt; color: var(--rtp-negro); line-height: 1.5; }
+#modalAperturarActividad .fecha-radio-option label b { color: #266cb4; }
+#modalAperturarActividad .fecha-radio-option.seleccionada { background: #eef6fd; border-color: #266cb4; box-shadow: 0 0 0 1px #266cb4; }
+#modalAperturarActividad #inputNuevaFechaLimite { width: 100%; padding: 10px 12px; border: 1.5px solid #e2e8f0; border-radius: 8px; font-size: 11pt; font-family: inherit; color: var(--rtp-negro); box-sizing: border-box; margin-top: 8px; display: none; }
+#modalAperturarActividad #inputNuevaFechaLimite.visible { display: block; animation: slideDownPrio .15s ease; }
+#modalAperturarActividad #inputNuevaFechaLimite:focus { outline: none; border-color: #266cb4; box-shadow: 0 0 0 3px rgba(38,108,180,.18); }
+#modalAperturarActividad .apertura-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
 #modalAperturarActividad .apertura-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
-#modalAperturarActividad .btn-confirmar-aperturar {
-    background: #266cb4 !important;
-    color: #fff !important;
-    border: none !important;
-}
-#modalAperturarActividad .btn-confirmar-aperturar:hover {
-    background: #1f5a97 !important;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(38,108,180,.45);
-}
-#modalAperturarActividad .btn-confirmar-aperturar:disabled {
-    background: #f1f5f9 !important;
-    color: #94a3b8 !important;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-}
+#modalAperturarActividad .btn-confirmar-aperturar { background: #266cb4 !important; color: #fff !important; border: none !important; transition: background .2s ease; }
+#modalAperturarActividad .btn-confirmar-aperturar:hover { background: #1f5a97 !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(38,108,180,.45); }
+#modalAperturarActividad .btn-confirmar-aperturar:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
 
-.miembro-resp-item:hover {
-    border-color: var(--rtp-verde) !important;
-    background: #ecf9d9 !important;
-}
+.miembro-resp-item:hover { border-color: var(--rtp-verde) !important; background: #ecf9d9 !important; }
+
+#modalConfirmarJerarquia .modal-content { max-width: 560px; border-top: 5px solid #266cb4; padding: 28px 30px 24px; border-radius: 16px; box-shadow: 0 25px 70px rgba(0,0,0,.28); }
+#modalConfirmarJerarquia h2 { color: #266cb4; font-size: 16pt; margin: 0 0 8px 0; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+#modalConfirmarJerarquia .jerarquia-sub { color: #1e3a8a; font-size: 10.5pt; line-height: 1.6; margin-bottom: 18px; background: #eff6ff; border-left: 4px solid #266cb4; border-radius: 10px; padding: 14px 16px; }
+#modalConfirmarJerarquia .jerarquia-sub b { color: #1e40af; }
+#modalConfirmarJerarquia .jerarquia-countdown-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 18px; border-radius: 10px; border: none; font-family: inherit; font-size: 11pt; font-weight: 700; background: #e2e8f0; color: #94a3b8; cursor: not-allowed; transition: all .25s ease; margin-bottom: 14px; }
+#modalConfirmarJerarquia .jerarquia-countdown-btn.ready { background: #266cb4; color: #fff; cursor: pointer; box-shadow: 0 6px 16px rgba(38,108,180,.4); }
+#modalConfirmarJerarquia .jerarquia-countdown-btn.ready:hover { background: #1e3a8a; transform: translateY(-2px); box-shadow: 0 8px 22px rgba(38,108,180,.55); }
+#modalConfirmarJerarquia .jerarquia-acciones { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
+#modalConfirmarJerarquia .jerarquia-acciones .btn { flex: 1; padding: 12px 18px; font-size: 11pt; font-weight: 700; border-radius: 10px; }
+#modalConfirmarJerarquia .btn-aplicar-jerarquia { background: #266cb4 !important; color: #fff !important; border: none !important; }
+#modalConfirmarJerarquia .btn-aplicar-jerarquia:hover { background: #1e3a8a !important; transform: translateY(-2px); box-shadow: 0 8px 20px rgba(38,108,180,.45); }
+#modalConfirmarJerarquia .btn-aplicar-jerarquia:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed; transform: none; box-shadow: none; }
 </style>
 </head>
 <body>
 <div class="app">
     <div class="toast-overlay" id="toastOverlay"></div>
-
     <?php include __DIR__ . '/partials/sidebar.php'; ?>
-
+    
     <main class="content">
-        <?php if ($proyecto_archivado): ?>
+            <?php if ($proyecto_archivado): ?>
             <div class="banner-archivado">
                 <div class="icono">📦</div>
-                <div class="texto">
-                    <b>Proyecto archivado</b>
-                    <small>Este proyecto está archivado desde el <strong><?= h(fmt_date($proyecto['archivado_en'] ?? '')) ?></strong>. Está en modo solo lectura.</small>
-                </div>
+                <div class="texto"><b>Proyecto archivado</b><small>Este proyecto está archivado desde el <strong><?= h(fmt_date($proyecto['archivado_en'] ?? '')) ?></strong>. Está en modo solo lectura.</small></div>
                 <?php if ($user['rol'] === 'administrador' || $user['rol'] === 'responsable'): ?>
                     <button class="banner-action" onclick="desarchivarProyecto()">📂 Desarchivar proyecto</button>
                 <?php endif; ?>
@@ -1493,10 +870,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         <?php elseif ($proyecto_bloqueado): ?>
             <div class="banner-bloqueado">
                 <div class="icono">🔒</div>
-                <div class="texto">
-                    <b>Proyecto bloqueado</b>
-                    <small>Motivo: <strong><?= h($proyecto['motivo_bloqueo'] ?? 'Sin especificar') ?></strong> · Bloqueado el <?= h(fmt_date($proyecto['bloqueado_en'])) ?></small>
-                </div>
+                <div class="texto"><b>Proyecto bloqueado</b><small>Motivo: <strong><?= h($proyecto['motivo_bloqueo'] ?? 'Sin especificar') ?></strong> · Bloqueado el <?= h(fmt_date($proyecto['bloqueado_en'])) ?></small></div>
                 <?php if ($user['rol'] === 'administrador'): ?>
                     <button class="banner-action" onclick="abrirModalDesbloquearProyecto()">🔓 Desbloquear proyecto</button>
                 <?php endif; ?>
@@ -1504,10 +878,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         <?php elseif ($proyecto_programado): ?>
             <div class="banner-programado">
                 <div class="icono">⏳</div>
-                <div class="texto">
-                    <b>Proyecto programado</b>
-                    <small>Este proyecto se abrirá automáticamente el <strong><?= h(date('d/m/Y', $fecha_apertura_ts)) ?></strong> a las <strong><?= h(date('H:i', $fecha_apertura_ts)) ?></strong>.</small>
-                </div>
+                <div class="texto"><b>Proyecto programado</b><small>Este proyecto se abrirá automáticamente el <strong><?= h(date('d/m/Y', $fecha_apertura_ts)) ?></strong> a las <strong><?= h(date('H:i', $fecha_apertura_ts)) ?></strong>.</small></div>
                 <?php if ($user['rol'] === 'administrador'): ?>
                     <button class="banner-action" onclick="abrirModalModificarApertura()">📅 Modificar fecha</button>
                 <?php endif; ?>
@@ -1516,71 +887,46 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
 
         <div class="project-header">
             <div class="project-progress-mini">
-                <div class="progress-circle" style="--pct: <?= (float)$proyecto['porcentaje_avance'] ?>%;">
-                    <?= (float)$proyecto['porcentaje_avance'] ?>%
-                </div>
+                <div class="progress-circle" style="--pct: <?= (float)$proyecto['porcentaje_avance'] ?>%;"><?= round((float)$proyecto['porcentaje_avance']) ?>%</div>
             </div>
-
-            <div class="project-header-info" style="flex:1;">
+            <div class="project-header-info">
                 <h1><?= h($proyecto['nombre']) ?></h1>
-                <?php if ($proyecto['descripcion']): ?>
-                    <p style="color:var(--rtp-gris); font-size:10.5pt;"><?= h($proyecto['descripcion']) ?></p>
-                <?php endif; ?>
-
+                
                 <div class="project-header-meta">
-                    <span>📅 Inicio:
-                        <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
-                            <span class="fecha-editable" onclick="abrirModalFecha('fecha_inicio', '<?= h($proyecto['fecha_inicio'] ?? '') ?>')">
-                                <span class="fecha-default"><b><?= h(fmt_date($proyecto['fecha_inicio'])) ?></b></span>
-                                <span class="fecha-hover">✏️ Modificar fecha</span>
-                            </span>
-                        <?php else: ?>
-                            <b><?= h(fmt_date($proyecto['fecha_inicio'])) ?></b>
-                        <?php endif; ?>
-                    </span>
-                    <span>🏁 Fin:
-                        <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
-                            <span class="fecha-editable" onclick="abrirModalFecha('fecha_fin', '<?= h($proyecto['fecha_fin'] ?? '') ?>')">
-                                <span class="fecha-default"><b><?= h(fmt_date($proyecto['fecha_fin'])) ?></b></span>
-                                <span class="fecha-hover">✏️ Modificar fecha</span>
-                            </span>
-                        <?php else: ?>
-                            <b><?= h(fmt_date($proyecto['fecha_fin'])) ?></b>
-                        <?php endif; ?>
-                    </span>
                     <span>👤 Responsable: <b><?= h($proyecto['responsable_nombre'] ?? 'Sin asignar') ?></b></span>
+                    
+                    <?php if ($user['rol'] === 'administrador'): ?>
+                        <span>📅 Inicio: 
+                            <span class="fecha-editable" onclick="abrirModalFecha('fecha_inicio', '<?= h($proyecto['fecha_inicio'] ?? '') ?>')">
+                                <span class="fecha-default"><b><?= h(fmt_date($proyecto['fecha_inicio'] ?? '')) ?></b></span>
+                                <span class="fecha-hover">✏️ Cambiar fecha</span>
+                            </span>
+                        </span>
+                        <span>🏁 Fin: 
+                            <span class="fecha-editable" onclick="abrirModalFecha('fecha_fin', '<?= h($proyecto['fecha_fin'] ?? '') ?>')">
+                                <span class="fecha-default"><b><?= h(fmt_date($proyecto['fecha_fin'] ?? '')) ?></b></span>
+                                <span class="fecha-hover">✏️ Cambiar fecha</span>
+                            </span>
+                        </span>
+                    <?php else: ?>
+                        <span>📅 Inicio: <b><?= h(fmt_date($proyecto['fecha_inicio'] ?? '')) ?></b></span>
+                        <span>🏁 Fin: <b><?= h(fmt_date($proyecto['fecha_fin'] ?? '')) ?></b></span>
+                    <?php endif; ?>
                 </div>
             </div>
-
             <div class="project-header-status">
-                <!-- ✅ Etapa SIEMPRE estática (badge, no botón editable) -->
-                <div class="badge-etapa" style="background: <?= $etapa_color ?>;">
-                    <span class="dot-badge"></span>
-                    <?= $etapa_label ?>
-                </div>
-
+                <span class="badge-etapa" style="background:<?= $etapa_color ?>;"><span class="dot-badge"></span><?= h($etapa_label) ?></span>
                 <div class="project-header-actions">
-                    <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
-                        <button class="btn btn-invitar" onclick="abrirModalInvitar()">✉️ Invitar usuarios</button>
-                    <?php endif; ?>
+                    <button class="btn btn-outline" onclick="abrirModalInvitar()">✉️ Invitar</button>
                     <button class="btn btn-historial" onclick="abrirModalHistorial()">📜 Historial</button>
-                    <a href="projects.php<?= $proyecto_archivado ? '?archivados=1' : '' ?>" class="btn btn-outline">← Volver</a>
                 </div>
             </div>
         </div>
 
         <div class="total-bar">
             <div class="total-bar-info">
-                <div class="total-bar-title">📊 Porcentaje asignado entre actividades: <?= number_format($total_porcentaje, 2) ?>%</div>
-                <div class="total-bar-sub">
-                    <?php if ($total_porcentaje < 100): ?>
-                        Faltan <b><?= number_format(100 - $total_porcentaje, 2) ?>%</b> por asignar entre las actividades.
-                    <?php elseif ($total_porcentaje == 100): ?>
-                        ✅ El 100% del proyecto está distribuido entre las actividades.
-                    <?php else: ?>
-                        ⚠️ El porcentaje excede el 100%. Debes ajustar los valores.
-                    <?php endif; ?>
-                </div>
+                <span class="total-bar-title">📊 Porcentaje total del proyecto</span>
+                <span class="total-bar-sub">Suma de aportes de todas las actividades: <b><?= number_format($total_porcentaje, 2) ?>%</b></span>
             </div>
             <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="total-bar-btn" onclick="abrirModalPorcentajes()">⚙️ Ajustar porcentajes</button>
@@ -1588,88 +934,42 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         </div>
 
         <div class="info-bar">
-            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
+            <?php if ($user['rol'] === 'administrador' && $proyecto_gestionable): ?>
                 <button class="btn btn-nueva-actividad" onclick="abrirModalNuevaActividad()">+ Nueva actividad</button>
-            <?php endif; ?>
-            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="btn btn-archivar" onclick="archivarProyecto()">📦 Archivar proyecto</button>
-            <?php endif; ?>
-            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="btn btn-eliminar" onclick="eliminarProyecto()">🗑️ Eliminar proyecto</button>
-            <?php endif; ?>
-            <?php if ($user['rol'] === 'administrador' && $proyecto_operativo): ?>
                 <button class="btn btn-bloquear" onclick="abrirModalBloquearProyecto()">🔒 Bloquear proyecto</button>
             <?php endif; ?>
             <div class="spacer"></div>
         </div>
 
         <h2 style="color:var(--rtp-guinda); margin-bottom:16px;">Tablero Kanban</h2>
-
         <div class="projects-search">
             <input type="text" id="buscadorActividades" placeholder="🔍 Buscar actividad..." oninput="filtrarActividades()" onkeydown="if(event.key==='Enter'){event.preventDefault();buscarActividad();}">
         </div>
 
         <div class="kanban-board">
-            <div class="kanban-col" data-col="por_hacer">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#94a3b8;"></span>
-                    <span class="title">Por hacer</span>
-                    <span class="count"><?= count($columnas['por_hacer']) ?></span>
+            <?php
+            $cols = [
+                'por_hacer'=>['#94a3b8','Por hacer'],
+                'en_curso'=>['#266cb4','En curso'],
+                'en_revision'=>['#FDC60A','En revisión'],
+                'completada'=>['#027a35','Completada'],
+                'programado'=>['#F08217','Programado'],
+                'bloqueado'=>['#E5074C','Bloqueado'],
+            ];
+            foreach ($cols as $col => $info): ?>
+                <div class="kanban-col" data-col="<?= $col ?>">
+                    <div class="kanban-col-header">
+                        <span class="dot" style="background:<?= $info[0] ?>;"></span>
+                        <span class="title"><?= $info[1] ?></span>
+                        <span class="count"><?= count($columnas[$col]) ?></span>
+                    </div>
+                    <div class="board-cards-task" data-col="<?= $col ?>">
+                        <?php foreach ($columnas[$col] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
+                    </div>
                 </div>
-                <div class="board-cards-task" data-col="por_hacer">
-                    <?php foreach ($columnas['por_hacer'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
-            <div class="kanban-col" data-col="en_curso">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#266cb4;"></span>
-                    <span class="title">En curso</span>
-                    <span class="count"><?= count($columnas['en_curso']) ?></span>
-                </div>
-                <div class="board-cards-task" data-col="en_curso">
-                    <?php foreach ($columnas['en_curso'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
-            <div class="kanban-col" data-col="en_revision">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#FDC60A;"></span>
-                    <span class="title">En revisión</span>
-                    <span class="count"><?= count($columnas['en_revision']) ?></span>
-                </div>
-                <div class="board-cards-task" data-col="en_revision">
-                    <?php foreach ($columnas['en_revision'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
-            <div class="kanban-col" data-col="completada">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#027a35;"></span>
-                    <span class="title">Completada</span>
-                    <span class="count"><?= count($columnas['completada']) ?></span>
-                </div>
-                <div class="board-cards-task" data-col="completada">
-                    <?php foreach ($columnas['completada'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
-            <div class="kanban-col" data-col="programado">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#F08217;"></span>
-                    <span class="title">Programado</span>
-                    <span class="count"><?= count($columnas['programado']) ?></span>
-                </div>
-                <div class="board-cards-task" data-col="programado">
-                    <?php foreach ($columnas['programado'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
-            <div class="kanban-col" data-col="bloqueado">
-                <div class="kanban-col-header">
-                    <span class="dot" style="background:#E5074C;"></span>
-                    <span class="title">Bloqueado</span>
-                    <span class="count"><?= count($columnas['bloqueado']) ?></span>
-                </div>
-                <div class="board-cards-task" data-col="bloqueado">
-                    <?php foreach ($columnas['bloqueado'] as $a): ?><?php renderTaskCard($a, $proyecto_bloqueado, $user['rol'], $id_proyecto, $miembros); ?><?php endforeach; ?>
-                </div>
-            </div>
+            <?php endforeach; ?>
         </div>
 
         <div class="members-card">
@@ -1678,24 +978,19 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
             <div class="members-list">
                 <?php if (empty($miembros)): ?>
                     <p class="empty-msg">No hay miembros asignados.</p>
-                <?php else: ?>
-                    <?php foreach ($miembros as $m): ?>
-                        <div class="member-item">
-                            <div class="member-avatar"><?= h(iniciales($m['nombre_completo'])) ?></div>
-                            <div class="member-info">
-                                <div class="member-name"><?= h($m['nombre_completo']) ?></div>
-                                <div class="member-email"><?= h($m['correo']) ?></div>
-                            </div>
-                            <span class="member-rol <?= h($m['rol_miembro']) ?>"><?= h($m['rol_miembro']) ?></span>
-                        </div>
-                    <?php endforeach; ?>
-                <?php endif; ?>
+                <?php else: foreach ($miembros as $m): ?>
+                    <div class="member-item">
+                        <div class="member-avatar"><?= h(iniciales($m['nombre_completo'])) ?></div>
+                        <div class="member-info"><div class="member-name"><?= h($m['nombre_completo']) ?></div><div class="member-email"><?= h($m['correo']) ?></div></div>
+                        <span class="member-rol <?= h($m['rol_miembro']) ?>"><?= h($m['rol_miembro']) ?></span>
+                    </div>
+                <?php endforeach; endif; ?>
             </div>
         </div>
     </main>
 </div>
 
-<!-- ============ MODAL: NUEVA ACTIVIDAD ============ -->
+<!-- ============ MODALES ============ -->
 <div id="modalActividad" class="modal hidden">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalActividad()">×</span>
@@ -1719,10 +1014,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                 <input type="datetime-local" class="input" id="actFechaInicioProgramada">
             </div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-                <div>
-                    <label class="form-label"><span class="form-label-icono">🏁</span> Fecha límite</label>
-                    <input type="date" class="input" id="actFecha">
-                </div>
+                <div><label class="form-label"><span class="form-label-icono">🏁</span> Fecha límite</label><input type="date" class="input" id="actFecha"><small id="actFechaAviso" style="display:none;color:#b45309;font-size:9pt;line-height:1.4;margin-top:5px;">Establece una nueva fecha límite.</small></div>
             </div>
         </div>
         <div class="form-section">
@@ -1732,10 +1024,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                     <label class="form-label"><span class="form-label-icono">⚡</span> Prioridad</label>
                     <div class="prioridad-picker-wrap" id="prioridadPickerWrap">
                         <button type="button" class="prioridad-picker-trigger" id="prioridadPickerTrigger" onclick="togglePrioridadPicker(event)">
-                            <span class="prioridad-trigger-left">
-                                <span class="prioridad-dot" id="prioridadTriggerDot" style="background:#FDC60A; width:11px; height:11px; border-radius:50%; margin:0;"></span>
-                                <span id="prioridadTriggerLabel">Media</span>
-                            </span>
+                            <span class="prioridad-trigger-left"><span class="prioridad-dot" id="prioridadTriggerDot" style="background:#FDC60A; width:11px; height:11px; border-radius:50%; margin:0;"></span><span id="prioridadTriggerLabel">Media</span></span>
                             <span class="prioridad-trigger-arrow">▼</span>
                         </button>
                         <div class="prioridad-picker-menu" id="prioridadPickerMenu">
@@ -1749,12 +1038,7 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
                 </div>
                 <div>
                     <label class="form-label"><span class="form-label-icono">👤</span> Asignar a</label>
-                    <select class="input" id="actAsignado">
-                        <option value="">— Sin asignar —</option>
-                        <?php foreach ($miembros as $m): ?>
-                            <option value="<?= $m['id_usuario'] ?>"><?= h($m['nombre_completo']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
+                    <select class="input" id="actAsignado"><option value="">— Sin asignar —</option><?php foreach ($miembros as $m): ?><option value="<?= $m['id_usuario'] ?>"><?= h($m['nombre_completo']) ?></option><?php endforeach; ?></select>
                 </div>
             </div>
         </div>
@@ -1762,12 +1046,8 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
             <div class="form-section-title">📊 Aporte al proyecto</div>
             <div class="porcentaje-box" style="margin-bottom:0;">
                 <div class="porcentaje-input-row">
-                    <input type="number" id="actPorcentaje" min="0" max="100" step="0.5" value="0">
-                    <span class="pct-symbol">%</span>
-                    <div class="porcentaje-info">
-                        ¿Qué porcentaje del proyecto representa esta actividad?<br>
-                        <b>Disponible: <span id="porcentajeDisponible"><?= number_format(100 - $total_porcentaje, 2) ?>%</span></b>
-                    </div>
+                    <input type="number" id="actPorcentaje" min="0" max="100" step="0.5" value="0"><span class="pct-symbol">%</span>
+                    <div class="porcentaje-info">¿Qué porcentaje del proyecto representa esta actividad?<br><b>Disponible: <span id="porcentajeDisponible"><?= number_format(100 - $total_porcentaje, 2) ?>%</span></b></div>
                 </div>
                 <div class="porcentaje-bar"><div class="porcentaje-bar-fill" id="porcentajeBar"></div></div>
             </div>
@@ -1779,7 +1059,6 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
     </div>
 </div>
 
-<!-- ============ MODAL: AJUSTAR PORCENTAJES ============ -->
 <div id="modalPorcentajes" class="modal hidden">
     <div class="modal-content large">
         <span class="close" onclick="cerrarModalPorcentajes()">×</span>
@@ -1788,435 +1067,317 @@ function renderTaskCard($a, $proyecto_bloqueado = false, $user_rol = 'visualizad
         <div id="pctRows">
             <?php foreach ($actividades as $a): ?>
                 <div class="pct-row">
-                    <div class="pct-row-title">
-                        <?= h($a['titulo']) ?>
-                        <span style="color:#94a3b8; font-size:9pt; display:block;"><?= h(status_label($a['estado'])) ?> · 📅 <?= h(fmt_date($a['fecha_limite'])) ?></span>
-                    </div>
+                    <div class="pct-row-title"><?= h($a['titulo']) ?><span style="color:#94a3b8; font-size:9pt; display:block;"><?= h(status_label($a['estado'])) ?> · 📅 <?= h(fmt_date($a['fecha_limite'])) ?></span></div>
                     <input type="number" class="pct-input" data-id="<?= $a['id_actividad'] ?>" min="0" max="100" step="0.5" value="<?= (float)($a['porcentaje_aporte'] ?? 0) ?>">
                 </div>
             <?php endforeach; ?>
         </div>
-        <div class="pct-summary" id="pctSummary">
-            <span>Total asignado:</span>
-            <span><b id="pctTotal">0.00</b>%</span>
-        </div>
+        <div class="pct-summary" id="pctSummary"><span>Total asignado:</span><span><b id="pctTotal">0.00</b>%</span></div>
         <div style="display:flex; gap:10px; margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalPorcentajes()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnGuardarPorcentajes" onclick="guardarPorcentajes()" style="flex:1;">✓ Guardar cambios</button>
+            <button class="btn btn-outline" onclick="cerrarModalPorcentajes()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnGuardarPorcentajes" onclick="guardarPorcentajes()" style="flex:1; padding:12px; font-weight:700; background:var(--rtp-verde); color:#fff;">✓ Guardar cambios</button>
         </div>
     </div>
 </div>
-
-<!-- ============ MODAL: INVITAR ============ -->
 <div id="modalInvitar" class="modal hidden">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalInvitar()">×</span>
-        <h2>Invitar usuarios al proyecto</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:20px;">Envía invitaciones por correo o comparte el link generado.</p>
-        <input type="email" class="input" id="inviteEmail" placeholder="Correo electrónico" oninput="validarFormInvite()">
-        <select class="input" id="inviteRol" onchange="validarFormInvite()">
-            <option value="">— Selecciona un rol —</option>
-            <option value="administrador">Administrador</option>
-            <option value="responsable">Responsable de proyecto</option>
+        <h2>✉️ Invitar al proyecto</h2>
+        <div class="info-roles">
+            <b>Roles disponibles:</b><br>
+            · <b>Administrador:</b> control total del proyecto.<br>
+            · <b>Responsable:</b> puede mover actividades y subir archivos.<br>
+            · <b>Visualizador:</b> solo lectura.
+        </div>
+        <label class="form-label">Correo electrónico</label>
+        <input type="email" class="input" id="inviteEmail" placeholder="correo@ejemplo.com" oninput="validarFormInvite()" style="margin-bottom:12px;">
+        <label class="form-label">Rol</label>
+        <select class="input" id="inviteRol" onchange="validarFormInvite()" style="margin-bottom:16px;">
+            <option value="">— Selecciona rol —</option>
+            <option value="administrador" <?= $rol_invitador_proyecto !== 'administrador' ? 'disabled style="color:#9ca3af;background:#f1f5f9;opacity:.55;"' : '' ?>>Administrador<?= $rol_invitador_proyecto !== 'administrador' ? ' · Sin permiso' : '' ?></option>
+            <option value="responsable" <?= !in_array($rol_invitador_proyecto, ['administrador', 'responsable'], true) ? 'disabled style="color:#9ca3af;background:#f1f5f9;opacity:.55;"' : '' ?>>Responsable<?= !in_array($rol_invitador_proyecto, ['administrador', 'responsable'], true) ? ' · Sin permiso' : '' ?></option>
             <option value="visualizador">Visualizador</option>
         </select>
-        <div class="info-roles">
-            <b>Permisos por rol:</b><br>
-            • <b>Administrador:</b> crear actividades, fechas, eliminar, invitar, archivar, bloquear, todo.<br>
-            • <b>Responsable:</b> mover actividades (entre por hacer, en curso y en revisión), subir archivos y comentar.<br>
-            • <b>Visualizador:</b> solo puede comentar. No modifica nada.
-        </div>
-        <button class="btn" id="btnEnviarInvitacion" disabled onclick="enviarInvitacion()" style="width:100%;">✉️ Enviar invitación</button>
+        <button class="btn" id="btnEnviarInvitacion" onclick="enviarInvitacion()" disabled style="width:100%; padding:12px; background:var(--rtp-verde); color:#fff; font-weight:700;">✉️ Enviar invitación</button>
         <div class="send-status" id="sendStatus"></div>
-        <div class="link-generado">
-            <div style="flex:1; min-width:200px;">
-                <div style="font-size:9.5pt; color:var(--rtp-gris); margin-bottom:6px;"><b>Link de invitación del proyecto:</b></div>
-                <input type="text" id="inviteLink" readonly value="<?= h(env('APP_URL', 'http://localhost:8000')) ?>/invite.php?proyecto=<?= h($id_proyecto) ?>">
-            </div>
-            <button class="btn-copiar" onclick="copiarLink()">📋 Copiar</button>
-        </div>
         <div class="invite-list" id="inviteList"></div>
-        <div style="display:flex; gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid #e2e8f0;">
-            <button class="btn btn-outline" onclick="cerrarModalInvitar()" style="flex:1;">← Cerrar</button>
+    </div>
+</div>
+
+<div id="modalHistorial" class="modal hidden">
+    <div class="modal-content" style="max-width:750px;">
+        <span class="close" onclick="cerrarModalHistorial()">×</span>
+        <h2>📜 Historial del proyecto</h2>
+        <div class="historial-tabs">
+            <button class="historial-tab activo" data-filtro="todos" onclick="cargarHistorial('todos', this)">Todos <span class="badge" id="badge-todos">0</span></button>
+            <button class="historial-tab" data-filtro="creacion" onclick="cargarHistorial('creacion', this)">Creaciones <span class="badge" id="badge-creaciones">0</span></button>
+            <button class="historial-tab" data-filtro="eliminacion" onclick="cargarHistorial('eliminacion', this)">Eliminaciones <span class="badge" id="badge-eliminaciones">0</span></button>
+            <button class="historial-tab" data-filtro="usuario" onclick="cargarHistorial('usuario', this)">Usuarios <span class="badge" id="badge-usuarios">0</span></button>
+            <button class="historial-tab" data-filtro="bloqueo" onclick="cargarHistorial('bloqueo', this)">Bloqueos <span class="badge" id="badge-bloqueos">0</span></button>
+            <button class="historial-tab" data-filtro="edicion" onclick="cargarHistorial('edicion', this)">Ediciones <span class="badge" id="badge-ediciones">0</span></button>
+        </div>
+        <div class="historial-list" id="historialList"></div>
+    </div>
+</div>
+
+<div id="modalMensaje" class="modal hidden" style="z-index:3000;">
+    <div class="modal-content" style="max-width:440px; text-align:center;">
+        <div id="mensajeIcon" style="font-size:40pt; margin-bottom:10px;">✅</div>
+        <h2 id="mensajeTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Aviso</h2>
+        <p id="mensajeTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p>
+        <button class="btn" onclick="cerrarModalMensaje()" style="width:100%; padding:12px; background:var(--rtp-verde); color:#fff; font-weight:700;">Entendido</button>
+    </div>
+</div>
+
+<div id="modalFecha" class="modal hidden">
+    <div class="modal-content" style="max-width:440px;">
+        <span class="close" onclick="cerrarModalFecha()">×</span>
+        <h2 id="tituloFecha">📅 Modificar fecha</h2>
+        <label class="form-label">Selecciona la nueva fecha</label>
+        <input type="date" class="input" id="inputFecha" style="margin-bottom:6px;"><small id="inputFechaAviso" style="display:none;color:#b45309;font-size:9pt;line-height:1.4;margin-bottom:14px;"></small>
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalFecha()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnGuardarFecha" onclick="guardarFecha()" style="flex:1; padding:12px; background:var(--rtp-verde); color:#fff; font-weight:700;">✓ Guardar</button>
         </div>
     </div>
 </div>
 
-<!-- ============ MODAL: DETALLE DE ACTIVIDAD ============ -->
-<div id="modalDetalleActividad" class="modal-actividad hidden">
+<div id="modalFechaActividad" class="modal hidden">
+    <div class="modal-content" style="max-width:440px;">
+        <span class="close" onclick="cerrarModalFechaActividad()">×</span>
+        <h2 id="tituloFechaActividad">📅 Modificar fecha</h2>
+        <label class="form-label">Selecciona la nueva fecha</label>
+        <input type="date" class="input" id="inputFechaActividad" style="margin-bottom:6px;"><small id="inputFechaActividadAviso" style="display:none;color:#b45309;font-size:9pt;line-height:1.4;margin-bottom:14px;"></small>
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalFechaActividad()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnGuardarFechaActividad" onclick="guardarFechaActividad()" style="flex:1; padding:12px; background:var(--rtp-verde); color:#fff; font-weight:700;">✓ Guardar</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalBloquear" class="modal hidden">
+    <div class="modal-content" style="max-width:480px;">
+        <span class="close" onclick="cerrarModalBloquear()">×</span>
+        <h2 style="color:#E5074C;">🔒 Bloquear actividad</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Explica brevemente el motivo del bloqueo:</p>
+        <label class="form-label">Motivo del bloqueo</label>
+        <textarea class="input" id="motivoBloqueo" placeholder="Explica por qué se bloquea esta actividad..." style="min-height:90px; margin-bottom:12px;"></textarea>
+        <div id="errorMotivo" style="display:none; background:#fde8ec; color:#991b1b; padding:10px 14px; border-radius:8px; font-size:10pt; margin-bottom:12px; border-left:4px solid #E5074C;">⚠️ El motivo es obligatorio</div>
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalBloquear()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnConfirmarBloqueo" onclick="confirmarBloqueo()" style="flex:1; padding:12px; background:#E5074C; color:#fff; font-weight:700;">🔒 Bloquear</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalDesbloquear" class="modal hidden">
+    <div class="modal-content" style="max-width:480px;">
+        <span class="close" onclick="cerrarModalDesbloquear()">×</span>
+        <h2 style="color:#F08217;">🔓 Desbloquear actividad</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Puedes mantener la fecha límite actual o asignar una nueva:</p>
+        <label class="form-label">Nueva fecha límite (opcional)</label>
+        <input type="date" class="input" id="nuevaFechaDesbloqueo" style="margin-bottom:16px;">
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalDesbloquear()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnConfirmarDesbloqueo" onclick="confirmarDesbloqueo()" style="flex:1; padding:12px; background:#F08217; color:#fff; font-weight:700;">🔓 Desbloquear</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalBloquearProyecto" class="modal hidden">
+    <div class="modal-content" style="max-width:480px;">
+        <span class="close" onclick="cerrarModalBloquearProyecto()">×</span>
+        <h2 style="color:#E5074C;">🔒 Bloquear proyecto</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Explica brevemente el motivo del bloqueo:</p>
+        <label class="form-label">Motivo del bloqueo</label>
+        <textarea class="input" id="motivoBloqueoProyecto" placeholder="Explica por qué se bloquea el proyecto..." style="min-height:90px; margin-bottom:12px;"></textarea>
+        <div id="errorMotivoProyecto" style="display:none; background:#fde8ec; color:#991b1b; padding:10px 14px; border-radius:8px; font-size:10pt; margin-bottom:12px; border-left:4px solid #E5074C;">⚠️ El motivo es obligatorio</div>
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalBloquearProyecto()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnConfirmarBloqueoProyecto" onclick="confirmarBloqueoProyecto()" style="flex:1; padding:12px; background:#E5074C; color:#fff; font-weight:700;">🔒 Bloquear proyecto</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalDesbloquearProyecto" class="modal hidden">
+    <div class="modal-content" style="max-width:480px;">
+        <span class="close" onclick="cerrarModalDesbloquearProyecto()">×</span>
+        <h2 style="color:#F08217;">🔓 Desbloquear proyecto</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Puedes mantener la fecha fin actual o asignar una nueva:</p>
+        <label class="form-label">Nueva fecha fin (opcional)</label>
+        <input type="date" class="input" id="nuevaFechaDesbloqueoProyecto" style="margin-bottom:16px;">
+        <div style="display:flex; gap:10px;">
+            <button class="btn btn-outline" onclick="cerrarModalDesbloquearProyecto()" style="flex:1; padding:12px; font-weight:700;">← Cancelar</button>
+            <button class="btn" id="btnConfirmarDesbloqueoProyecto" onclick="confirmarDesbloqueoProyecto()" style="flex:1; padding:12px; background:#F08217; color:#fff; font-weight:700;">🔓 Desbloquear proyecto</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalModificarApertura" class="modal hidden">
+    <div class="modal-content" style="max-width:480px;">
+        <span class="close" onclick="cerrarModalModificarApertura()">×</span>
+        <h2>📅 Modificar fecha de apertura</h2>
+        <div id="aperturaVistaPrincipal">
+            <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">¿Qué deseas hacer?</p>
+            <button class="btn" onclick="mostrarFormAperturaAhora()" style="width:100%; padding:12px; margin-bottom:10px; background:var(--rtp-verde); color:#fff; font-weight:700;">⚡ Aperturar ahora</button>
+            <button class="btn" onclick="mostrarFormModificarFecha()" style="width:100%; padding:12px; background:#F08217; color:#fff; font-weight:700;">📅 Asignar nueva fecha</button>
+        </div>
+        <div id="aperturaVistaAhora" style="display:none;">
+            <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">El proyecto se abrirá inmediatamente.</p>
+            <button class="btn" id="btnAperturarAhora" onclick="aperturarAhoraProyecto()" style="width:100%; padding:12px; margin-bottom:10px; background:var(--rtp-verde); color:#fff; font-weight:700;">⚡ Aperturar ahora</button>
+            <button class="btn btn-outline" onclick="volverVistaPrincipalApertura()" style="width:100%; padding:12px; font-weight:700;">← Volver</button>
+        </div>
+        <div id="aperturaVistaFecha" style="display:none;">
+            <label class="form-label">Nueva fecha y hora</label>
+            <input type="datetime-local" class="input" id="inputNuevaApertura" style="margin-bottom:16px;">
+            <div style="display:flex; gap:10px;">
+                <button class="btn btn-outline" onclick="volverVistaPrincipalApertura()" style="flex:1; padding:12px; font-weight:700;">← Volver</button>
+                <button class="btn" id="btnGuardarNuevaApertura" onclick="guardarNuevaFechaApertura()" style="flex:1; padding:12px; background:#F08217; color:#fff; font-weight:700;">💾 Guardar</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="modalAgregarResponsable" class="modal hidden">
+    <div class="modal-content" style="max-width:560px;">
+        <span class="close" onclick="cerrarModalAgregarResponsable()">×</span>
+        <h2>👤 Agregar responsable</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Selecciona un miembro del proyecto:</p>
+        <div id="respMiembrosLista" style="display:flex; flex-direction:column; gap:8px; max-height:340px; overflow-y:auto; margin-bottom:16px;"></div>
+        <div id="respRolWrap" style="display:none; margin-bottom:16px;">
+            <label class="form-label">Rol en la actividad</label>
+            <select class="input" id="respRolActividad" onchange="validarFormResponsable()">
+                <option value="">— Selecciona rol —</option>
+                <option value="responsable">Responsable</option>
+                <option value="colaborador">Colaborador</option>
+            </select>
+        </div>
+        <button class="btn" id="btnAgregarResponsable" onclick="agregarResponsable()" disabled style="width:100%; padding:12px; margin-bottom:10px; background:var(--rtp-verde); color:#fff; font-weight:700;">✓ Asignar actividad</button>
+        <button class="btn btn-outline" id="btnToggleInvitarCorreo" onclick="toggleInvitarCorreo()" style="width:100%; padding:12px; font-weight:700;">✉️ Invitar por correo</button>
+        <div id="invitarCorreoWrap" style="display:none; margin-top:16px; padding-top:16px; border-top:1px solid #e2e8f0;">
+            <label class="form-label">Correo electrónico</label>
+            <input type="email" class="input" id="respEmail" placeholder="correo@ejemplo.com" oninput="validarFormInviteResponsable()" style="margin-bottom:12px;">
+            <label class="form-label">Rol en la actividad</label>
+            <select class="input" id="respRol" onchange="validarFormInviteResponsable()" style="margin-bottom:12px;">
+                <option value="">— Selecciona rol —</option>
+                <option value="responsable">Responsable</option>
+                <option value="colaborador">Colaborador</option>
+            </select>
+            <button class="btn" id="btnEnviarInvitacionResponsable" onclick="enviarInvitacionResponsable()" disabled style="width:100%; padding:12px; background:var(--rtp-verde); color:#fff; font-weight:700;">✉️ Enviar invitación</button>
+            <div class="send-status" id="respStatus"></div>
+        </div>
+    </div>
+</div>
+
+<div id="modalAñadirResponsableTarjeta" class="modal hidden" style="z-index:3500;">
+    <div class="modal-content" style="max-width:500px;">
+        <span class="close" onclick="cerrarModalAñadirResponsableTarjeta()">×</span>
+        <h2>👤 Añadir responsable a la actividad</h2>
+        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Selecciona un miembro del proyecto:</p>
+        <div id="listaMiembrosTarjeta" style="display:flex; flex-direction:column; gap:8px; max-height:340px; overflow-y:auto;"></div>
+    </div>
+</div>
+
+<div id="modalEquipoActividad" class="modal hidden" style="z-index:3500;">
+    <div class="modal-content" style="max-width:500px;">
+        <span class="close" onclick="cerrarModalEquipoActividad()">×</span>
+        <h2>👥 Equipo de la actividad</h2>
+        <p id="equipoActSubtitulo" style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Actividad</p>
+        <div id="equipoActLista" style="display:flex; flex-direction:column; gap:8px; max-height:400px; overflow-y:auto;"></div>
+    </div>
+</div>
+
+<div id="modalResumenUsuario" class="modal hidden" style="z-index:3600;">
+    <div class="modal-content">
+        <span class="close" onclick="cerrarResumenUsuario()">×</span>
+        <div id="resumenUsuarioBody" style="display:flex; flex-direction:column; height:100%; width:100%;"></div>
+    </div>
+</div>
+
+<div id="modalDetalleActividad" class="modal-actividad hidden" style="z-index:5500;">
     <div class="actividad-content" id="actividadContent"></div>
 </div>
 
-<!-- ============ MODAL: BLOQUEAR ACTIVIDAD ============ -->
-<div id="modalBloquear" class="modal hidden" style="z-index:3000;">
-    <div class="modal-content" style="max-width:500px;">
-        <span class="close" onclick="cerrarModalBloquear()">×</span>
-        <h2 style="color:#E5074C;">🔒 Bloquear actividad</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Esta acción moverá la actividad a la columna <b>Bloqueado</b> y notificará a los responsables.</p>
-        <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">Motivo del bloqueo:</label>
-        <textarea class="input" id="motivoBloqueo" placeholder="Explica por qué se bloquea esta actividad..." style="min-height:90px;"></textarea>
-        <div id="errorMotivo" style="display:none; background:#fde8ec; color:#991b1b; padding:10px; border-radius:8px; font-size:10pt; margin-bottom:10px; border-left:4px solid #E5074C;">⚠️ El motivo es obligatorio</div>
-        <div style="display:flex; gap:10px; margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalBloquear()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnConfirmarBloqueo" onclick="confirmarBloqueo()" style="flex:1; background:#E5074C;">🔒 Bloquear</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: DESBLOQUEAR ACTIVIDAD ============ -->
-<div id="modalDesbloquear" class="modal hidden" style="z-index:3000;">
-    <div class="modal-content" style="max-width:500px;">
-        <span class="close" onclick="cerrarModalDesbloquear()">×</span>
-        <h2 style="color:#F08217;">🔓 Desbloquear actividad</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">La actividad volverá a su estado anterior. Opcionalmente puedes asignar una nueva fecha límite.</p>
-        <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">Nueva fecha límite (opcional):</label>
-        <input type="date" class="input" id="nuevaFechaDesbloqueo">
-        <p style="font-size:9.5pt; color:#94a3b8; margin-top:6px;">Si dejas este campo vacío, se mantendrá la fecha actual.</p>
-        <div style="display:flex; gap:10px; margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalDesbloquear()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnConfirmarDesbloqueo" onclick="confirmarDesbloqueo()" style="flex:1; background:#F08217;">🔓 Desbloquear</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: BLOQUEAR PROYECTO ============ -->
-<div id="modalBloquearProyecto" class="modal hidden" style="z-index:3000;">
-    <div class="modal-content" style="max-width:500px;">
-        <span class="close" onclick="cerrarModalBloquearProyecto()">×</span>
-        <h2 style="color:#E5074C;">🔒 Bloquear proyecto</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Esta acción bloqueará <b>todo el proyecto</b>.</p>
-        <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">Motivo del bloqueo:</label>
-        <textarea class="input" id="motivoBloqueoProyecto" placeholder="Explica por qué se bloquea este proyecto..." style="min-height:90px;"></textarea>
-        <div id="errorMotivoProyecto" style="display:none; background:#fde8ec; color:#991b1b; padding:10px; border-radius:8px; font-size:10pt; margin-bottom:10px; border-left:4px solid #E5074C;">⚠️ El motivo es obligatorio</div>
-        <div style="display:flex; gap:10px; margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalBloquearProyecto()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnConfirmarBloqueoProyecto" onclick="confirmarBloqueoProyecto()" style="flex:1; background:#E5074C;">🔒 Bloquear proyecto</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: DESBLOQUEAR PROYECTO ============ -->
-<div id="modalDesbloquearProyecto" class="modal hidden" style="z-index:3000;">
-    <div class="modal-content" style="max-width:500px;">
-        <span class="close" onclick="cerrarModalDesbloquearProyecto()">×</span>
-        <h2 style="color:#F08217;">🔓 Desbloquear proyecto</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">El proyecto volverá a estar activo.</p>
-        <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">Nueva fecha de finalización (opcional):</label>
-        <input type="date" class="input" id="nuevaFechaDesbloqueoProyecto" value="<?= h($proyecto['fecha_fin'] ?? '') ?>">
-        <div style="display:flex; gap:10px; margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalDesbloquearProyecto()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnConfirmarDesbloqueoProyecto" onclick="confirmarDesbloqueoProyecto()" style="flex:1; background:#F08217;">🔓 Desbloquear proyecto</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: MODIFICAR FECHA DE APERTURA ============ -->
-<div id="modalModificarApertura" class="modal hidden" style="z-index:3200;">
-    <div class="modal-content">
-        <span class="close" onclick="cerrarModalModificarApertura()">×</span>
-        <h2 style="color:#F08217;">📅 Modificar apertura del proyecto</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:12px;">
-            Este proyecto está programado para abrirse el
-            <b><?= h(date('d/m/Y', $fecha_apertura_ts)) ?></b> a las
-            <b><?= h(date('H:i', $fecha_apertura_ts)) ?></b>.
-            ¿Qué deseas hacer?
-        </p>
-        <div id="aperturaVistaPrincipal">
-            <div class="apertura-opciones">
-                <button class="apertura-opcion" onclick="mostrarFormAperturaAhora()">
-                    <span class="apertura-icon">⚡</span>
-                    <div class="apertura-info">
-                        <b>Aperturar ahora</b>
-                        <small>El proyecto estará disponible inmediatamente. Podrás crear actividades y trabajar en él.</small>
-                    </div>
-                </button>
-                <button class="apertura-opcion danger" onclick="mostrarFormModificarFecha()">
-                    <span class="apertura-icon">📅</span>
-                    <div class="apertura-info">
-                        <b>Modificar fecha</b>
-                        <small>Cambia la fecha y hora de apertura. Puede ser antes o después de la fecha actual.</small>
-                    </div>
-                </button>
-            </div>
-            <button class="btn btn-outline" onclick="cerrarModalModificarApertura()" style="width:100%;">← Cancelar</button>
-        </div>
-        <div id="aperturaVistaAhora" style="display:none;">
-            <div class="modal-apertura-campo" style="border-left-color:#027a35; background:#f0faf1;">
-                <div style="font-size:32pt; text-align:center; margin-bottom:8px;">⚡</div>
-                <p style="font-size:11pt; color:#065f46; text-align:center; line-height:1.5; margin:0;">
-                    <b>¿Aperturar el proyecto ahora mismo?</b><br>
-                    El proyecto estará disponible inmediatamente para crear actividades, subir archivos y comentar.
-                </p>
-            </div>
-            <div style="display:flex; gap:10px; margin-top:16px;">
-                <button class="btn btn-outline" onclick="volverVistaPrincipalApertura()" style="flex:1;">← Regresar</button>
-                <button class="btn" id="btnAperturarAhora" onclick="aperturarAhoraProyecto()" style="flex:1; background:#027a35;">⚡ Aperturar ahora</button>
-            </div>
-        </div>
-        <div id="aperturaVistaFecha" style="display:none;">
-            <div class="modal-apertura-campo">
-                <label for="inputNuevaApertura">Nueva fecha y hora de apertura:</label>
-                <input type="datetime-local" id="inputNuevaApertura" value="<?= h(!empty($proyecto['fecha_apertura']) ? date('Y-m-d\TH:i', $fecha_apertura_ts) : '') ?>">
-                <span class="hint">Puede ser una fecha futura (reprogramar) o una fecha en el pasado (apertura inmediata al guardar).</span>
-            </div>
-            <div style="display:flex; gap:10px; margin-top:16px;">
-                <button class="btn btn-outline" onclick="volverVistaPrincipalApertura()" style="flex:1;">← Regresar</button>
-                <button class="btn" id="btnGuardarNuevaApertura" onclick="guardarNuevaFechaApertura()" style="flex:1; background:#F08217;">💾 Guardar nueva fecha</button>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: AGREGAR RESPONSABLE ============ -->
-<div id="modalAgregarResponsable" class="modal hidden" style="z-index:3200;">
-    <div class="modal-content">
-        <span class="close" onclick="cerrarModalAgregarResponsable()">×</span>
-        <h2>👤 Agregar responsable</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:18px;">
-            Selecciona un miembro del proyecto y el rol que tendrá en esta actividad.
-        </p>
-
-        <div id="respMiembrosLista" style="display:flex; flex-direction:column; gap:8px; max-height:240px; overflow-y:auto; margin-bottom:16px;">
-            <div style="text-align:center; color:#94a3b8; padding:20px;">Cargando miembros...</div>
-        </div>
-
-        <div id="respRolWrap" style="display:none; margin-bottom:16px;">
-            <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">
-                Rol que tendrá en la actividad:
-            </label>
-            <select class="input" id="respRolActividad" onchange="validarFormResponsable()">
-                <option value="">— Selecciona un rol —</option>
-                <option value="responsable">Responsable</option>
-                <option value="administrador">Administrador</option>
-                <option value="visualizador">Visualizador</option>
-            </select>
-        </div>
-
-        <button class="btn" id="btnAgregarResponsable" disabled onclick="agregarResponsable()" style="width:100%;">
-            ✓ Asignar actividad
-        </button>
-
-        <div style="display:flex; align-items:center; gap:10px; margin:18px 0 12px;">
-            <div style="flex:1; height:1px; background:#e2e8f0;"></div>
-            <span style="font-size:9.5pt; color:#94a3b8; font-weight:600;">O</span>
-            <div style="flex:1; height:1px; background:#e2e8f0;"></div>
-        </div>
-
-        <button class="btn btn-outline" id="btnToggleInvitarCorreo" onclick="toggleInvitarCorreo()" style="width:100%;">
-            ✉️ Invitar por correo
-        </button>
-
-        <div id="invitarCorreoWrap" style="display:none; margin-top:14px; padding-top:14px; border-top:1px dashed #e2e8f0;">
-            <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">
-                Correo del usuario a invitar:
-            </label>
-            <input type="email" class="input" id="respEmail" placeholder="correo@ejemplo.com" oninput="validarFormInviteResponsable()" style="margin-bottom:10px;">
-            <label style="display:block; margin-bottom:6px; font-size:10.5pt; color:var(--rtp-gris); font-weight:600;">
-                Rol:
-            </label>
-            <select class="input" id="respRol" onchange="validarFormInviteResponsable()" style="margin-bottom:12px;">
-                <option value="">— Selecciona un rol —</option>
-                <option value="responsable">Responsable</option>
-                <option value="administrador">Administrador</option>
-                <option value="visualizador">Visualizador</option>
-            </select>
-            <button class="btn" id="btnEnviarInvitacionResponsable" disabled onclick="enviarInvitacionResponsable()" style="width:100%;">
-                ✉️ Enviar invitación
-            </button>
-            <div class="send-status" id="respStatus" style="margin-top:10px;"></div>
-        </div>
-
-        <div style="display:flex; gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid #e2e8f0;">
-            <button class="btn btn-outline" onclick="cerrarModalAgregarResponsable()" style="flex:1;">← Cerrar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: EDITAR FECHA (PROYECTO) ============ -->
-<div id="modalFecha" class="modal hidden" style="z-index:3200;">
-    <div class="modal-content" style="max-width:420px;">
-        <span class="close" onclick="cerrarModalFecha()">×</span>
-        <h2 id="tituloFecha">Modificar fecha</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Selecciona la nueva fecha. Puedes dejarla vacía para borrarla.</p>
-        <input type="date" class="input" id="inputFecha" style="font-size:13pt; padding:12px;">
-        <div style="display:flex; gap:10px; margin-top:20px;">
-            <button class="btn btn-outline" onclick="cerrarModalFecha()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnGuardarFecha" onclick="guardarFecha()" style="flex:1;">✓ Guardar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: EDITAR FECHA (ACTIVIDAD) ============ -->
-<div id="modalFechaActividad" class="modal hidden" style="z-index:3500;">
-    <div class="modal-content" style="max-width:420px;">
-        <span class="close" onclick="cerrarModalFechaActividad()">×</span>
-        <h2 id="tituloFechaActividad">Modificar fecha de la actividad</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Selecciona la nueva fecha. Puedes dejarla vacía para borrarla.</p>
-        <input type="date" class="input" id="inputFechaActividad" style="font-size:13pt; padding:12px;">
-        <div style="display:flex; gap:10px; margin-top:20px;">
-            <button class="btn btn-outline" onclick="cerrarModalFechaActividad()" style="flex:1;">← Cancelar</button>
-            <button class="btn" id="btnGuardarFechaActividad" onclick="guardarFechaActividad()" style="flex:1;">✓ Guardar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: HISTORIAL ============ -->
-<div id="modalHistorial" class="modal hidden" style="z-index:3200;">
-    <div class="modal-content large" style="max-width:780px;">
-        <span class="close" onclick="cerrarModalHistorial()">×</span>
-        <h2>📜 Historial de "<?= h($proyecto['nombre']) ?>"</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Registro de todos los cambios del proyecto.</p>
-        <div class="historial-tabs">
-            <button class="historial-tab activo" data-filtro="todos" onclick="cargarHistorial('todos', this)">📋 Todos <span class="badge" id="badge-todos">0</span></button>
-            <button class="historial-tab" data-filtro="creaciones" onclick="cargarHistorial('creaciones', this)">✨ Creaciones <span class="badge" id="badge-creaciones">0</span></button>
-            <button class="historial-tab" data-filtro="eliminaciones" onclick="cargarHistorial('eliminaciones', this)">🗑️ Eliminaciones <span class="badge" id="badge-eliminaciones">0</span></button>
-            <button class="historial-tab" data-filtro="usuarios" onclick="cargarHistorial('usuarios', this)">👥 Usuarios <span class="badge" id="badge-usuarios">0</span></button>
-            <button class="historial-tab" data-filtro="bloqueos" onclick="cargarHistorial('bloqueos', this)">🔒 Bloqueos <span class="badge" id="badge-bloqueos">0</span></button>
-            <button class="historial-tab" data-filtro="ediciones" onclick="cargarHistorial('ediciones', this)">✏️ Ediciones <span class="badge" id="badge-ediciones">0</span></button>
-        </div>
-        <div class="historial-list" id="historialList">
-            <div class="historial-loading">Cargando historial...</div>
-        </div>
-        <div style="display:flex; gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid #e2e8f0;">
-            <button class="btn btn-outline" onclick="cerrarModalHistorial()" style="flex:1;">← Cerrar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: RESUMEN DE USUARIO EN EL PROYECTO ============ -->
-<div id="modalResumenUsuario" class="modal hidden" style="z-index:3400;">
-    <div class="modal-content">
-        <span class="close" onclick="cerrarResumenUsuario()">×</span>
-        <div id="resumenUsuarioBody" style="display:flex; flex-direction:column; height:100%;">
-            <!-- El contenido se inyecta dinámicamente -->
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: AÑADIR RESPONSABLE DESDE TARJETA ============ -->
-<div id="modalAñadirResponsableTarjeta" class="modal hidden" style="z-index:3500;">
-    <div class="modal-content" style="max-width:480px;">
-        <span class="close" onclick="cerrarModalAñadirResponsableTarjeta()">×</span>
-        <h2 style="color:var(--rtp-guinda); margin-bottom:6px;">👤 Añadir responsable</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:20px;">Selecciona un miembro del proyecto para asignarlo a esta actividad.</p>
-        <div id="listaMiembrosTarjeta" style="display:flex; flex-direction:column; gap:8px; max-height:300px; overflow-y:auto;"></div>
-        <div style="display:flex; gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid #e2e8f0;">
-            <button class="btn btn-outline" onclick="cerrarModalAñadirResponsableTarjeta()" style="flex:1;">← Cancelar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: EQUIPO DE LA ACTIVIDAD ============ -->
-<div id="modalEquipoActividad" class="modal hidden" style="z-index:3600;">
-    <div class="modal-content" style="max-width:420px; border-top:5px solid var(--rtp-verde); padding:20px 24px;">
-        <span class="close" onclick="cerrarModalEquipoActividad()">×</span>
-        <h2 style="color:var(--rtp-guinda); font-size:15pt; font-weight:800; margin-bottom:4px;">👥 Responsables</h2>
-        <p style="color:#64748b; font-size:10.5pt; margin-bottom:16px;" id="equipoActSubtitulo">Actividad</p>
-        <div id="equipoActLista" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto;"></div>
-        <div style="margin-top:16px;">
-            <button class="btn btn-outline" onclick="cerrarModalEquipoActividad()" style="width:100%; padding:10px; font-weight:600; background:#f8fafc; border:1px solid #e2e8f0; cursor:pointer; color:#475569; font-family:inherit;">← Cerrar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============ MODAL: MENSAJE GENÉRICO ============ -->
-<div id="modalMensaje" class="modal hidden" style="z-index:4000;">
-    <div class="modal-content" style="max-width:420px; text-align:center;">
-        <div id="mensajeIcon" style="font-size:40pt; margin-bottom:10px;">✅</div>
-        <h2 id="mensajeTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Título</h2>
-        <p id="mensajeTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p>
-        <button class="btn" onclick="cerrarModalMensaje()" style="width:100%;">Aceptar</button>
-    </div>
-</div>
-
-<!-- ============ MODAL: DRAG → PROGRAMADO ============ -->
 <div id="modalDragProgramado" class="modal hidden" style="z-index:4500;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalDragProgramado()">×</span>
         <h2>⏳ Programar actividad</h2>
-        <div class="drag-sub">
-            Esta actividad estaba <b>en proceso de realización</b>. Si se coloca como <b>Programado</b>, se pospondrá su apertura y la edición de la actividad hasta la nueva fecha que asignes.
-        </div>
-        <div class="drag-aviso">
-            💡 <b>Nota:</b> La actividad seguirá visible en el tablero, pero no se podrá trabajar en ella hasta la fecha de apertura.
-        </div>
-        <button type="button" id="btnCountdownProgramar" class="drag-countdown-btn" disabled onclick="mostrarFechaProgramar()">
-            <span id="countdownTexto">Espera 8s...</span>
-        </button>
+        <div class="drag-sub">Esta actividad estaba <b>en proceso de realización</b>. Si se coloca como <b>Programado</b>, se pospondrá su apertura y la edición de la actividad hasta la nueva fecha que asignes.</div>
+        <div class="drag-aviso">💡 <b>Nota:</b> La actividad seguirá visible en el tablero, pero no se podrá trabajar en ella hasta la fecha de apertura.</div>
+        <button type="button" id="btnCountdownProgramar" class="drag-countdown-btn" disabled onclick="mostrarFechaProgramar()"><span id="countdownTexto">Espera 8s...</span></button>
         <div class="drag-fecha-wrap" id="dragFechaWrap">
             <label for="inputFechaProgramar">📅 Nueva fecha y hora de apertura</label>
             <input type="datetime-local" id="inputFechaProgramar">
-            <div class="drag-fecha-hint">
-                Al guardar, la actividad se moverá a la columna <b>Programado</b> y quedará bloqueada para edición hasta esa fecha.
-            </div>
+            <div class="drag-fecha-hint">Al guardar, la actividad se moverá a la columna <b>Programado</b> y quedará bloqueada para edición hasta esa fecha.</div>
         </div>
-        <div class="drag-acciones">
-            <button class="btn btn-outline" onclick="cerrarModalDragProgramado()">← Cancelar</button>
-            <button class="btn btn-confirmar-programar" id="btnConfirmarProgramar" disabled onclick="guardarProgramacionDrag()">💾 Programar actividad</button>
-        </div>
+        <div class="drag-acciones"><button class="btn btn-outline" onclick="cerrarModalDragProgramado()">← Cancelar</button><button class="btn btn-confirmar-programar" id="btnConfirmarProgramar" disabled onclick="guardarProgramacionDrag()">💾 Programar actividad</button></div>
     </div>
 </div>
 
-<!-- ============ MODAL: DRAG → BLOQUEADO ============ -->
 <div id="modalDragBloqueado" class="modal hidden" style="z-index:4500;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalDragBloqueado()">×</span>
         <h2>🔒 Bloquear actividad</h2>
-        <div class="drag-sub">
-            ¿Seguro que quieres <b>bloquear esta actividad</b>?<br>
-            La actividad se moverá a la columna <b>Bloqueado</b> y no se podrá trabajar en ella hasta que la desbloquees.
-        </div>
-        <div class="drag-motivo-wrap" id="dragMotivoWrap">
-            <label for="motivoDragBloqueo">Motivo del bloqueo:</label>
-            <textarea id="motivoDragBloqueo" placeholder="Explica por qué se bloquea esta actividad..."></textarea>
-            <div class="drag-motivo-error" id="dragMotivoError">⚠️ El motivo es obligatorio</div>
-        </div>
-        <div class="drag-acciones">
-            <button class="btn btn-outline" onclick="cerrarModalDragBloqueado()">← Cancelar</button>
-            <button class="btn btn-si-bloquear" id="btnSiBloquear" onclick="habilitarMotivoDragBloqueo()">Sí, bloquear</button>
-            <button class="btn btn-confirmar-bloqueo" id="btnConfirmarBloqueoDrag" onclick="guardarBloqueoDrag()">🔒 Confirmar bloqueo</button>
-        </div>
+        <div class="drag-sub">¿Seguro que quieres <b>bloquear esta actividad</b>?<br>La actividad se moverá a la columna <b>Bloqueado</b> y no se podrá trabajar en ella hasta que la desbloquees.</div>
+        <div class="drag-motivo-wrap" id="dragMotivoWrap"><label for="motivoDragBloqueo">Motivo del bloqueo:</label><textarea id="motivoDragBloqueo" placeholder="Explica por qué se bloquea esta actividad..."></textarea><div class="drag-motivo-error" id="dragMotivoError">⚠️ El motivo es obligatorio</div></div>
+        <div class="drag-acciones"><button class="btn btn-outline" onclick="cerrarModalDragBloqueado()">← Cancelar</button><button class="btn btn-si-bloquear" id="btnSiBloquear" onclick="habilitarMotivoDragBloqueo()">Sí, bloquear</button><button class="btn btn-confirmar-bloqueo" id="btnConfirmarBloqueoDrag" onclick="guardarBloqueoDrag()">🔒 Confirmar bloqueo</button></div>
     </div>
 </div>
 
-<!-- ============ MODAL: SALIR DE PROGRAMADO/BLOQUEADO → APERTURAR ============ -->
+<!-- 🔥 MODAL APERTURAR/DESBLOQUEAR ACTIVIDAD (adaptativo) -->
 <div id="modalAperturarActividad" class="modal hidden" style="z-index:4600;">
     <div class="modal-content">
         <span class="close" onclick="cerrarModalAperturarActividad()">×</span>
-        <h2>⚡ Aperturar actividad</h2>
-        <div class="apertura-sub">
-            ¿Deseas que <b>esta actividad se aperture ahora mismo</b>?<br>
-            Se moverá a la columna <b id="aperturarDestinoLabel">—</b> y quedará disponible para trabajar en ella inmediatamente.
+        <h2 id="modalAperturarActividadTitulo">⚡ Aperturar actividad</h2>
+        <div class="apertura-sub" id="modalAperturarActividadSub"></div>
+        <button type="button" id="btnCountdownAperturar" class="apertura-countdown-btn" disabled onclick="mostrarFechaAperturarActividad()"><span id="countdownAperturarTexto">Espera 5s...</span></button>
+
+        <!-- NUEVO: campo de fecha de término opcional -->
+        <div class="apertura-fecha-wrap" id="aperturaFechaWrap">
+            <div class="apertura-fecha-titulo">🏁 Fecha de término</div>
+            <div class="fecha-radio-option seleccionada" id="optMantenerFecha">
+                <input type="radio" name="fechaTerminoOpcion" id="radioMantenerFecha" value="mantener" checked onchange="toggleFechaTermino()">
+                <label for="radioMantenerFecha">Mantener la fecha límite actual: <b id="fechaActualLabel">—</b></label>
+            </div>
+            <div class="fecha-radio-option" id="optNuevaFecha">
+                <input type="radio" name="fechaTerminoOpcion" id="radioNuevaFecha" value="nueva" onchange="toggleFechaTermino()">
+                <label for="radioNuevaFecha">Asignar una nueva fecha límite</label>
+            </div>
+            <input type="date" id="inputNuevaFechaLimite">
         </div>
-        <button type="button" id="btnCountdownAperturar" class="apertura-countdown-btn" disabled onclick="confirmarAperturarActividad()">
-            <span id="countdownAperturarTexto">Espera 5s...</span>
-        </button>
+
         <div class="apertura-acciones">
             <button class="btn btn-outline" onclick="cerrarModalAperturarActividad()">← Cancelar</button>
-            <button class="btn btn-confirmar-aperturar" id="btnConfirmarAperturar" disabled onclick="confirmarAperturarActividad()">✅ Sí, aperturar ahora mismo</button>
+            <button class="btn btn-confirmar-aperturar" id="btnConfirmarAperturar" disabled onclick="confirmarAperturarActividad()">✅ Sí, continuar</button>
         </div>
     </div>
 </div>
 
+<div id="modalConfirmarJerarquia" class="modal hidden" style="z-index:4800;">
+    <div class="modal-content">
+        <span class="close" onclick="cancelarConfirmarJerarquia()">×</span>
+        <h2>🔄 Cambio de columna por jerarquía</h2>
+        <div class="jerarquia-sub" id="confirmarJerarquiaTexto"></div>
+        <button type="button" id="btnCountdownConfirmar" class="jerarquia-countdown-btn" disabled><span id="countdownConfirmarTexto">Espera 5s...</span></button>
+        <div class="jerarquia-acciones"><button class="btn btn-outline" onclick="cancelarConfirmarJerarquia()">← No, mantener fijado</button><button class="btn btn-aplicar-jerarquia" id="btnConfirmarAplicarJerarquia" disabled onclick="aplicarJerarquiaConfirmada()">✅ Sí, aplicar jerarquía</button></div>
+    </div>
+</div>
 <script>
 const PROYECTO_ID = <?= (int)$id_proyecto ?>;
 const USER_ROL = '<?= h($user['rol']) ?>';
+const ROL_INVITADOR_PROYECTO = '<?= h($rol_invitador_proyecto) ?>';
 const USER_ID = <?= (int)$user['id_usuario'] ?>;
 const PROYECTO_BLOQUEADO = <?= $proyecto_bloqueado ? 'true' : 'false' ?>;
 const PROYECTO_ARCHIVADO = <?= $proyecto_archivado ? 'true' : 'false' ?>;
 const PROYECTO_PROGRAMADO = <?= $proyecto_programado ? 'true' : 'false' ?>;
 const PROYECTO_OPERATIVO = <?= $proyecto_operativo ? 'true' : 'false' ?>;
+const PROYECTO_GESTIONABLE = <?= $proyecto_gestionable ? 'true' : 'false' ?>;
+const FECHA_APERTURA_PROYECTO = <?= json_encode($fecha_apertura_ts ? date('Y-m-d\TH:i', $fecha_apertura_ts) : '') ?>;
+const FECHA_INICIO_PROYECTO = <?= json_encode(!empty($proyecto['fecha_inicio']) ? date('Y-m-d', strtotime($proyecto['fecha_inicio'])) : '') ?>;
+const FECHA_FIN_PROYECTO = <?= json_encode(!empty($proyecto['fecha_fin']) ? date('Y-m-d', strtotime($proyecto['fecha_fin'])) : '') ?>;
 const PUEDE_REORDENAR = <?= (($user['rol'] === 'administrador' || $user['rol'] === 'responsable') && $proyecto_operativo) ? 'true' : 'false' ?>;
 const invitaciones = [];
-
-const MIEMBROS_PROYECTO = <?= json_encode(array_map(function($m){
-    return [
-        'id_usuario'      => (int)$m['id_usuario'],
-        'nombre_completo' => $m['nombre_completo'],
-        'correo'          => $m['correo'],
-        'rol_miembro'     => $m['rol_miembro'] ?? null,
-    ];
-}, $miembros), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+const MIEMBROS_PROYECTO = <?= json_encode(array_map(function($m){ return ['id_usuario'=>(int)$m['id_usuario'],'nombre_completo'=>$m['nombre_completo'],'correo'=>$m['correo'],'rol_miembro'=>$m['rol_miembro'] ?? null]; }, $miembros), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
 
 let ACTIVIDAD_ID_ACTUAL = null;
 let ID_BLOQUEAR = null;
@@ -2227,15 +1388,14 @@ let CAMPO_FECHA_ACTIVIDAD = null;
 let ID_ACTIVIDAD_FECHA = null;
 let MODO_DISPONIBILIDAD = 'ahora';
 let ACTIVIDAD_ID_TARJETA_RESP = null;
-
 let DRAG_ACTIVIDAD_PROGRAMAR = null;
 let DRAG_ACTIVIDAD_BLOQUEAR = null;
 let COUNTDOWN_INTERVAL = null;
 let DRAG_PROYECTO_PROGRAMAR = null;
-
 let APERTURAR_ACTIVIDAD_ID = null;
 let APERTURAR_COLUMNA_DESTINO = null;
 let APERTURAR_ESTADO_ANTERIOR = null;
+let APERTURAR_FECHA_LIMITE_ACTUAL = null;
 let COUNTDOWN_APERTURAR_INTERVAL = null;
 
 const PRIO_COLORS = { baja:'#027a35', media:'#FDC60A', alta:'#F08217', critica:'#E5074C' };
@@ -2243,46 +1403,200 @@ const PRIO_LABELS = { baja:'Baja', media:'Media', alta:'Alta', critica:'Crítica
 const ESTADO_COLORS = { por_hacer:'#94a3b8', en_curso:'#266cb4', en_revision:'#FDC60A', programado:'#F08217', completada:'#027a35', bloqueado:'#E5074C' };
 const ESTADO_LABELS = { por_hacer:'Por hacer', en_curso:'En curso', en_revision:'En revisión', programado:'Programado', completada:'Completada', bloqueado:'Bloqueado' };
 const ESTADO_ICONS  = { por_hacer:'📝', en_curso:'🔄', en_revision:'⏳', programado:'⏳', completada:'✅', bloqueado:'🔒' };
+const ESTADOS_MODAL_PERMITIDOS = ['por_hacer', 'en_curso', 'en_revision'];
+const COLUMNA_LABELS = { 'sin_iniciar':'Sin iniciar','en_curso':'En curso','en_revision':'En revisión','finalizado':'Finalizado','programado':'Programado','bloqueado':'Bloqueado' };
 
 /* ============================================================
-   ✅ Estados permitidos en el MODAL de actividad (simplificado)
-   Solo: Por hacer, En curso, En revisión
+   UTILIDADES
    ============================================================ */
-const ESTADOS_MODAL_PERMITIDOS = ['por_hacer', 'en_curso', 'en_revision'];
+function escapeHtml(s) { return (s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+function inicialesJS(nombre) {
+    if (!nombre) return '?';
+    const partes = nombre.trim().split(/\s+/);
+    if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase();
+    return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
+}
+function formatearFecha(fecha) {
+    if (!fecha) return '—';
+    const d = new Date(fecha + 'T00:00:00');
+    const dia = String(d.getDate()).padStart(2, '0');
+    const mes = String(d.getMonth() + 1).padStart(2, '0');
+    const anio = d.getFullYear();
+    return `${dia}/${mes}/${anio}`;
+}
+function columnasPermitidasPara(rol) { if (rol === 'administrador') return COLS_TODAS; if (rol === 'responsable') return COLS_PERMITIDAS_RESP; return []; }
+function puedeBrillarColumna(rol, col) { if (rol === 'administrador') return true; if (rol === 'responsable') return COLS_PERMITIDAS_RESP.includes(col); return false; }
 
+/* ============================================================
+   TOAST
+   ============================================================ */
+function mostrarToast(mensaje, icono = '✅') {
+    const overlay = document.getElementById('toastOverlay');
+    if (!overlay) return;
+    overlay.style.position = 'fixed'; overlay.style.top = '24px'; overlay.style.left = '50%'; overlay.style.transform = 'translateX(-50%)'; overlay.style.zIndex = '99999'; overlay.style.display = 'flex'; overlay.style.justifyContent = 'center'; overlay.style.pointerEvents = 'none'; overlay.style.width = 'auto'; overlay.style.height = 'auto'; overlay.style.background = 'transparent'; overlay.innerHTML = '';
+    const toast = document.createElement('div');
+    toast.className = 'toast-box';
+    toast.style.cssText = 'display:flex;align-items:center;gap:10px;background:#fff;color:#1e293b;padding:12px 20px;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.15),0 0 0 1px rgba(0,0,0,.04);border-left:4px solid #78BE20;font-size:10.5pt;font-weight:600;font-family:inherit;opacity:0;transform:translateY(-12px);transition:opacity .3s ease,transform .3s ease;pointer-events:auto;min-width:260px;max-width:90vw;';
+    toast.innerHTML = `<div class="toast-icon" style="font-size:16pt; flex-shrink:0;">${icono}</div><div class="toast-text" style="flex:1; line-height:1.4;">${mensaje}</div>`;
+    overlay.appendChild(toast);
+    void toast.offsetWidth;
+    toast.style.opacity = '1'; toast.style.transform = 'translateY(0)'; toast.classList.add('show');
+    setTimeout(() => {
+        toast.classList.remove('show'); toast.style.opacity = '0'; toast.style.transform = 'translateY(-12px)';
+        setTimeout(() => { if (toast.parentNode) toast.remove(); }, 400);
+    }, 3000);
+}
+
+/* ============================================================
+   MENSAJES / CONFIRMACIÓN
+   ============================================================ */
+function mostrarMensaje(tipo, titulo, texto, callback) {
+    CALLBACK_MENSAJE = callback || null;
+    document.getElementById('mensajeIcon').textContent = tipo === 'ok' ? '✅' : (tipo === 'error' ? '❌' : 'ℹ️');
+    document.getElementById('mensajeTitulo').textContent = titulo;
+    document.getElementById('mensajeTexto').textContent = texto;
+    document.getElementById('modalMensaje').classList.remove('hidden');
+}
+function cerrarModalMensaje() { document.getElementById('modalMensaje').classList.add('hidden'); if (CALLBACK_MENSAJE) { const cb = CALLBACK_MENSAJE; CALLBACK_MENSAJE = null; cb(); } }
+
+function mostrarConfirmacion(titulo, texto, callback) {
+    let modal = document.getElementById('modalConfirmar');
+    if (!modal) {
+        const html = `<div id="modalConfirmar" class="modal hidden" style="z-index:3500;"><div class="modal-content" style="max-width:480px; text-align:center;"><div style="font-size:40pt; margin-bottom:10px;">⚠️</div><h2 id="confirmarTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Confirmar</h2><p id="confirmarTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p><div style="display:flex; gap:10px;"><button class="btn btn-outline" id="btnCancelarConfirmar" style="flex:1;">← Cancelar</button><button class="btn" id="btnConfirmarSi" style="flex:1; background:#E5074C;">Sí, continuar</button></div></div></div>`;
+        document.body.insertAdjacentHTML('beforeend', html);
+        modal = document.getElementById('modalConfirmar');
+    }
+    const btnSi = document.getElementById('btnConfirmarSi');
+    const btnCancelar = document.getElementById('btnCancelarConfirmar');
+    if (window._countdownConfirmarInterval) { clearInterval(window._countdownConfirmarInterval); window._countdownConfirmarInterval = null; }
+    document.getElementById('confirmarTitulo').textContent = titulo;
+    document.getElementById('confirmarTexto').textContent = texto;
+    modal.classList.remove('hidden');
+    let segundos = 5;
+    btnSi.disabled = true; btnSi.style.opacity = '0.55'; btnSi.style.cursor = 'not-allowed'; btnSi.textContent = `Espera ${segundos}s...`;
+    window._countdownConfirmarInterval = setInterval(() => {
+        segundos--;
+        if (segundos > 0) { btnSi.textContent = `Espera ${segundos}s...`; }
+        else { clearInterval(window._countdownConfirmarInterval); window._countdownConfirmarInterval = null; btnSi.disabled = false; btnSi.style.opacity = '1'; btnSi.style.cursor = 'pointer'; btnSi.textContent = 'Sí, continuar'; }
+    }, 1000);
+    btnSi.onclick = () => { if (btnSi.disabled) return; if (window._countdownConfirmarInterval) { clearInterval(window._countdownConfirmarInterval); window._countdownConfirmarInterval = null; } cerrarModalConfirmar(); callback(); };
+    btnCancelar.onclick = () => { if (window._countdownConfirmarInterval) { clearInterval(window._countdownConfirmarInterval); window._countdownConfirmarInterval = null; } cerrarModalConfirmar(); };
+}
+function cerrarModalConfirmar() { if (window._countdownConfirmarInterval) { clearInterval(window._countdownConfirmarInterval); window._countdownConfirmarInterval = null; } const modal = document.getElementById('modalConfirmar'); if (modal) modal.classList.add('hidden'); }
+
+/* ============================================================
+   JERARQUÍA
+   ============================================================ */
+let _idProyectoPendienteJerarquia = null;
+let _countdownJerarquiaInterval = null;
+
+window.procesarRespuestaJerarquia = function(data, idProyecto, idActividad, nuevoEstado) {
+    if (data && data.requiere_confirmacion) {
+        window._actividadPendienteCambio = (idActividad && nuevoEstado) ? { id_actividad: idActividad, nuevo_estado: nuevoEstado } : null;
+        mostrarModalConfirmarJerarquia(idProyecto, data.columna_actual, data.columna_nueva, data.fijada_por_nombre || '');
+        return true;
+    }
+    window._actividadPendienteCambio = null;
+    window._estadoOriginalActividad = null;
+    return false;
+};
+
+window.mostrarModalConfirmarJerarquia = function(idProyecto, columnaActual, columnaNueva, adminNombre) {
+    _idProyectoPendienteJerarquia = idProyecto;
+    const modal = document.getElementById('modalConfirmarJerarquia');
+    const texto = document.getElementById('confirmarJerarquiaTexto');
+    const btn = document.getElementById('btnCountdownConfirmar');
+    const spanTxt = document.getElementById('countdownConfirmarTexto');
+    const btnSi = document.getElementById('btnConfirmarAplicarJerarquia');
+    const labelActual = COLUMNA_LABELS[columnaActual] || columnaActual;
+    const labelNueva  = COLUMNA_LABELS[columnaNueva]  || columnaNueva;
+    const nombreAdmin = adminNombre ? `<b>${escapeHtml(adminNombre)}</b>` : 'El administrador';
+    texto.innerHTML = `${nombreAdmin} movió manualmente este proyecto a <b>"${labelActual}"</b>.<br><br>Según la jerarquía de actividades, el proyecto debería estar en <b>"${labelNueva}"</b>.<br><br>¿Seguro que quieres aplicar la jerarquía?`;
+    let seg = 5;
+    btn.disabled = true; btnSi.disabled = true; btn.classList.remove('ready');
+    spanTxt.textContent = `Espera ${seg}s...`;
+    if (_countdownJerarquiaInterval) clearInterval(_countdownJerarquiaInterval);
+    _countdownJerarquiaInterval = setInterval(() => {
+        seg--;
+        if (seg > 0) { spanTxt.textContent = `Espera ${seg}s...`; }
+        else { clearInterval(_countdownJerarquiaInterval); _countdownJerarquiaInterval = null; spanTxt.textContent = '✅ Ya puedes confirmar'; btn.disabled = false; btnSi.disabled = false; btn.classList.add('ready'); }
+    }, 1000);
+    modal.classList.remove('hidden');
+};
+
+window.cerrarModalConfirmarJerarquia = function() {
+    if (_countdownJerarquiaInterval) { clearInterval(_countdownJerarquiaInterval); _countdownJerarquiaInterval = null; }
+    document.getElementById('modalConfirmarJerarquia').classList.add('hidden');
+    _idProyectoPendienteJerarquia = null;
+};
+
+window.cancelarConfirmarJerarquia = function() {
+    const pendiente = window._actividadPendienteCambio;
+    const estadoOriginal = window._estadoOriginalActividad;
+    if (_countdownJerarquiaInterval) { clearInterval(_countdownJerarquiaInterval); _countdownJerarquiaInterval = null; }
+    cerrarModalConfirmarJerarquia();
+    window._actividadPendienteCambio = null;
+    window._estadoOriginalActividad = null;
+    if (pendiente && estadoOriginal && pendiente.nuevo_estado !== estadoOriginal) {
+        fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: pendiente.id_actividad, estado: estadoOriginal, forzar_guardado: true }) }).finally(() => {
+            sessionStorage.setItem('rtp_toast_pending', JSON.stringify({ icono: '↩️', mensaje: 'Cambio descartado. La actividad volvió a su columna original.' }));
+            window.location.reload();
+        });
+        return;
+    }
+    window.location.reload();
+};
+
+window.aplicarJerarquiaConfirmada = async function() {
+    if (!_idProyectoPendienteJerarquia) { cerrarModalConfirmarJerarquia(); return; }
+    const btn = document.getElementById('btnConfirmarAplicarJerarquia');
+    btn.disabled = true; btn.textContent = '⏳ Aplicando...';
+    try {
+        if (window._actividadPendienteCambio) {
+            const { id_actividad, nuevo_estado } = window._actividadPendienteCambio;
+            await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad, estado: nuevo_estado, forzar_guardado: true }) });
+        }
+        const res = await fetch('api/confirm_project_column_change.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_proyecto: _idProyectoPendienteJerarquia }) });
+        const data = await res.json();
+        if (data.error) { alert('Error: ' + data.error); btn.disabled = false; btn.textContent = '✅ Sí, aplicar jerarquía'; return; }
+        window._actividadPendienteCambio = null;
+        window._estadoOriginalActividad = null;
+        cerrarModalConfirmarJerarquia();
+        const nombreCol = COLUMNA_LABELS[data.columna_aplicada] || data.columna_aplicada || 'su columna correcta';
+        const nombreProyecto = data.nombre_proyecto || 'Proyecto';
+        sessionStorage.setItem('rtp_toast_pending', JSON.stringify({ icono: '🔄', mensaje: `El proyecto <strong>${escapeHtml(nombreProyecto)}</strong> se movió a <strong>${escapeHtml(nombreCol)}</strong> por jerarquía.` }));
+        window.location.reload();
+    } catch (e) {
+        alert('Error de red: ' + e.message);
+        btn.disabled = false; btn.textContent = '✅ Sí, aplicar jerarquía';
+    }
+};
+
+/* ============================================================
+   DISPONIBILIDAD / PRIORIDAD PICKER
+   ============================================================ */
 function cambiarDisponibilidad(modo) {
     MODO_DISPONIBILIDAD = modo;
     const btnAhora = document.getElementById('btnDispAhora');
     const btnProg = document.getElementById('btnDispProgramar');
     const contFecha = document.getElementById('contenedorFechaInicio');
     if (modo === 'ahora') {
-        btnAhora.style.background = '#fff';
-        btnAhora.style.color = 'var(--rtp-verde-dark)';
-        btnAhora.style.boxShadow = '0 1px 3px rgba(0,0,0,.1)';
-        btnProg.style.background = 'transparent';
-        btnProg.style.color = '#64748b';
-        btnProg.style.boxShadow = 'none';
+        btnAhora.style.background = '#fff'; btnAhora.style.color = 'var(--rtp-verde-dark)'; btnAhora.style.boxShadow = '0 1px 3px rgba(0,0,0,.1)';
+        btnProg.style.background = 'transparent'; btnProg.style.color = '#64748b'; btnProg.style.boxShadow = 'none';
         contFecha.style.display = 'none';
     } else {
-        btnProg.style.background = '#fff';
-        btnProg.style.color = '#c2410c';
-        btnProg.style.boxShadow = '0 1px 3px rgba(0,0,0,.1)';
-        btnAhora.style.background = 'transparent';
-        btnAhora.style.color = '#64748b';
-        btnAhora.style.boxShadow = 'none';
+        btnProg.style.background = '#fff'; btnProg.style.color = '#c2410c'; btnProg.style.boxShadow = '0 1px 3px rgba(0,0,0,.1)';
+        btnAhora.style.background = 'transparent'; btnAhora.style.color = '#64748b'; btnAhora.style.boxShadow = 'none';
         contFecha.style.display = 'block';
     }
 }
-
 function togglePrioridadPicker(event) {
     if (event) event.stopPropagation();
     const trigger = document.getElementById('prioridadPickerTrigger');
     const menu = document.getElementById('prioridadPickerMenu');
     if (!trigger || !menu) return;
-    trigger.classList.toggle('open');
-    menu.classList.toggle('open');
+    trigger.classList.toggle('open'); menu.classList.toggle('open');
 }
-
 function elegirPrioridadPicker(prio, event) {
     if (event) event.stopPropagation();
     const valorInput = document.getElementById('actPrioridad');
@@ -2298,20 +1612,15 @@ function elegirPrioridadPicker(prio, event) {
         if (o.dataset.prio === prio) { o.classList.add('activa'); o.querySelector('.check').style.opacity = '1'; }
         else { o.classList.remove('activa'); o.querySelector('.check').style.opacity = '0'; }
     });
-    trigger.classList.remove('open');
-    menu.classList.remove('open');
+    trigger.classList.remove('open'); menu.classList.remove('open');
 }
-
 document.addEventListener('click', (e) => {
     const wrap = document.getElementById('prioridadPickerWrap');
     if (wrap && !wrap.contains(e.target)) {
-        const trigger = document.getElementById('prioridadPickerTrigger');
-        const menu = document.getElementById('prioridadPickerMenu');
-        if (trigger) trigger.classList.remove('open');
-        if (menu) menu.classList.remove('open');
+        const trigger = document.getElementById('prioridadPickerTrigger'); const menu = document.getElementById('prioridadPickerMenu');
+        if (trigger) trigger.classList.remove('open'); if (menu) menu.classList.remove('open');
     }
 });
-
 function resetPrioridadPicker() {
     const valorInput = document.getElementById('actPrioridad');
     const triggerDot = document.getElementById('prioridadTriggerDot');
@@ -2326,10 +1635,12 @@ function resetPrioridadPicker() {
         if (o.dataset.prio === 'media') { o.classList.add('activa'); o.querySelector('.check').style.opacity = '1'; }
         else { o.classList.remove('activa'); o.querySelector('.check').style.opacity = '0'; }
     });
-    trigger.classList.remove('open');
-    menu.classList.remove('open');
+    trigger.classList.remove('open'); menu.classList.remove('open');
 }
 
+/* ============================================================
+   APERTURA PROYECTO
+   ============================================================ */
 function abrirModalModificarApertura() {
     if (USER_ROL !== 'administrador') { mostrarMensaje('error','⛔ Sin permiso','Solo el administrador puede modificar la fecha de apertura.'); return; }
     document.getElementById('aperturaVistaPrincipal').style.display = 'block';
@@ -2337,15 +1648,12 @@ function abrirModalModificarApertura() {
     document.getElementById('aperturaVistaFecha').style.display = 'none';
     document.getElementById('modalModificarApertura').classList.remove('hidden');
 }
-
 function cerrarModalModificarApertura() { document.getElementById('modalModificarApertura').classList.add('hidden'); }
 function mostrarFormAperturaAhora() { document.getElementById('aperturaVistaPrincipal').style.display = 'none'; document.getElementById('aperturaVistaAhora').style.display = 'block'; document.getElementById('aperturaVistaFecha').style.display = 'none'; }
 function mostrarFormModificarFecha() { document.getElementById('aperturaVistaPrincipal').style.display = 'none'; document.getElementById('aperturaVistaAhora').style.display = 'none'; document.getElementById('aperturaVistaFecha').style.display = 'block'; }
 function volverVistaPrincipalApertura() { document.getElementById('aperturaVistaPrincipal').style.display = 'block'; document.getElementById('aperturaVistaAhora').style.display = 'none'; document.getElementById('aperturaVistaFecha').style.display = 'none'; }
-
 async function aperturarAhoraProyecto() {
-    const btn = document.getElementById('btnAperturarAhora');
-    btn.disabled = true; btn.textContent = '⏳ Aperturando...';
+    const btn = document.getElementById('btnAperturarAhora'); btn.disabled = true; btn.textContent = '⏳ Aperturando...';
     try {
         const res = await fetch('api/open_project_now.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_proyecto: PROYECTO_ID }) });
         const json = await res.json();
@@ -2354,13 +1662,11 @@ async function aperturarAhoraProyecto() {
         mostrarMensaje('ok','✅ Proyecto aperturado','El proyecto ahora está disponible.', () => location.reload());
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '⚡ Aperturar ahora'; }
 }
-
 async function guardarNuevaFechaApertura() {
     const valor = document.getElementById('inputNuevaApertura').value;
     if (!valor) { mostrarMensaje('error','⚠️ Falta fecha','Selecciona una fecha y hora de apertura.'); return; }
     const fechaFormateada = valor.replace('T', ' ') + ':00';
-    const btn = document.getElementById('btnGuardarNuevaApertura');
-    btn.disabled = true; btn.textContent = '⏳ Guardando...';
+    const btn = document.getElementById('btnGuardarNuevaApertura'); btn.disabled = true; btn.textContent = '⏳ Guardando...';
     try {
         const res = await fetch('api/update_project_opening.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_proyecto: PROYECTO_ID, fecha_apertura: fechaFormateada }) });
         const json = await res.json();
@@ -2370,64 +1676,9 @@ async function guardarNuevaFechaApertura() {
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '💾 Guardar nueva fecha'; }
 }
 
-function mostrarToast(mensaje, icono = '✅') {
-    const overlay = document.getElementById('toastOverlay');
-    if (!overlay) return;
-
-    overlay.style.position = 'fixed';
-    overlay.style.top = '24px';
-    overlay.style.left = '50%';
-    overlay.style.transform = 'translateX(-50%)';
-    overlay.style.zIndex = '99999';
-    overlay.style.display = 'flex';
-    overlay.style.justifyContent = 'center';
-    overlay.style.pointerEvents = 'none';
-    overlay.style.width = 'auto';
-    overlay.style.height = 'auto';
-    overlay.style.background = 'transparent';
-
-    overlay.innerHTML = '';
-    const toast = document.createElement('div');
-    toast.className = 'toast-box';
-    toast.style.display = 'flex';
-    toast.style.alignItems = 'center';
-    toast.style.gap = '10px';
-    toast.style.background = '#fff';
-    toast.style.color = 'var(--rtp-negro, #1e293b)';
-    toast.style.padding = '12px 20px';
-    toast.style.borderRadius = '12px';
-    toast.style.boxShadow = '0 10px 30px rgba(0,0,0,.15), 0 0 0 1px rgba(0,0,0,.04)';
-    toast.style.borderLeft = '4px solid var(--rtp-verde, #78BE20)';
-    toast.style.fontSize = '10.5pt';
-    toast.style.fontWeight = '600';
-    toast.style.fontFamily = 'inherit';
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(-12px)';
-    toast.style.transition = 'opacity .3s ease, transform .3s ease';
-    toast.style.pointerEvents = 'auto';
-    toast.style.minWidth = '260px';
-    toast.style.maxWidth = '90vw';
-    toast.innerHTML = `<div class="toast-icon" style="font-size:16pt; flex-shrink:0;">${icono}</div><div class="toast-text" style="flex:1; line-height:1.4;">${escapeHtml(mensaje)}</div>`;
-    overlay.appendChild(toast);
-
-    void toast.offsetWidth;
-    toast.style.opacity = '1';
-    toast.style.transform = 'translateY(0)';
-    toast.classList.add('show');
-
-    setTimeout(() => {
-        toast.classList.remove('show');
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateY(-12px)';
-        setTimeout(() => { if (toast.parentNode) toast.remove(); }, 400);
-    }, 3000);
-}
-
 /* ============================================================
-   ✅ NOTA: Se eliminaron toggleEtapaMenu() y cambiarEtapaProyecto()
-   La etapa del proyecto ahora es SIEMPRE estática (badge).
+   FILTROS / BÚSQUEDA
    ============================================================ */
-
 window.filtrarActividades = function() {
     const query = document.getElementById('buscadorActividades').value.toLowerCase().trim();
     document.querySelectorAll('.project-card').forEach(card => {
@@ -2435,122 +1686,235 @@ window.filtrarActividades = function() {
         card.classList.toggle('hidden', !name.includes(query));
     });
 };
-
 window.buscarActividad = function() {
     const input = document.getElementById('buscadorActividades');
     const query = input.value.toLowerCase().trim();
     if (!query) return;
     const cards = document.querySelectorAll('.project-card');
     let encontrado = null;
-    for (let card of cards) {
-        const name = card.getAttribute('data-name') || '';
-        if (name.includes(query)) { encontrado = card; break; }
-    }
+    for (let card of cards) { const name = card.getAttribute('data-name') || ''; if (name.includes(query)) { encontrado = card; break; } }
     if (encontrado) { input.value = ''; window.filtrarActividades(); encontrado.scrollIntoView({ behavior:'smooth', block:'center' }); encontrado.classList.remove('card-destello'); void encontrado.offsetWidth; encontrado.classList.add('card-destello'); setTimeout(() => encontrado.classList.remove('card-destello'), 3000); }
     else { input.value = ''; window.filtrarActividades(); }
 };
 
+/* ============================================================
+   FECHAS (proyecto y actividad)
+   ============================================================ */
 function abrirModalFecha(campo, fechaActual) {
     CAMPO_FECHA_ACTUAL = campo;
     document.getElementById('tituloFecha').textContent = campo === 'fecha_inicio' ? '📅 Modificar fecha de inicio' : '🏁 Modificar fecha de fin';
-    document.getElementById('inputFecha').value = fechaActual || '';
+    const input = document.getElementById('inputFecha');
+    input.value = fechaActual || '';
+    const aviso = document.getElementById('inputFechaAviso');
+    mostrarAvisoFecha(aviso, false);
+    if (campo === 'fecha_fin') {
+        const inicio = [FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+        if (inicio) input.min = inicio; else input.removeAttribute('min');
+    } else {
+        input.removeAttribute('min');
+
+    }
+    input.oninput = () => {
+        if (CAMPO_FECHA_ACTUAL === 'fecha_inicio' && input.value && FECHA_FIN_PROYECTO && input.value > FECHA_FIN_PROYECTO) mostrarAvisoFecha(aviso, true, 'La fecha de inicio supera la fecha fin actual. Al guardar, se eliminará la fecha fin; establece una nueva fecha fin después del inicio.');
+        else if (CAMPO_FECHA_ACTUAL === 'fecha_inicio') mostrarAvisoFecha(aviso, false);
+    };
     const btn = document.getElementById('btnGuardarFecha'); btn.disabled = false; btn.textContent = '✓ Guardar';
     document.getElementById('modalFecha').classList.remove('hidden');
-    setTimeout(() => document.getElementById('inputFecha').focus(), 100);
+    setTimeout(() => input.focus(), 100);
 }
-
 function cerrarModalFecha() { document.getElementById('modalFecha').classList.add('hidden'); CAMPO_FECHA_ACTUAL = null; }
-
 async function guardarFecha() {
     if (!CAMPO_FECHA_ACTUAL) return;
     const fecha = document.getElementById('inputFecha').value;
-    const btn = document.getElementById('btnGuardarFecha'); btn.disabled = true; btn.textContent = '⏳ Guardando...';
+    const btn = document.getElementById('btnGuardarFecha');
+    const aviso = document.getElementById('inputFechaAviso');
+    const inicioMinimoProyecto = [FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+    if (CAMPO_FECHA_ACTUAL === 'fecha_fin' && fecha && inicioMinimoProyecto && fecha < inicioMinimoProyecto) {
+        mostrarAvisoFecha(aviso, true, 'La fecha fin no puede ser anterior al inicio ni a la apertura del proyecto.'); return;
+    }
+    btn.disabled = true; btn.textContent = '⏳ Guardando...';
     try {
+        // Si el nuevo inicio rebasa el fin existente, se limpia primero la fecha fin.
+        if (CAMPO_FECHA_ACTUAL === 'fecha_inicio' && fecha && FECHA_FIN_PROYECTO && fecha > FECHA_FIN_PROYECTO) {
+            const resFin = await fetch('api/update_project_dates.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, campo: 'fecha_fin', fecha: null }) });
+            const jsonFin = await resFin.json();
+            if (jsonFin.error) { mostrarMensaje('error','❌ No se pudo ajustar la fecha fin',jsonFin.error); btn.disabled = false; btn.textContent = '✓ Guardar'; return; }
+            mostrarAvisoFecha(aviso, true, 'La fecha fin anterior se eliminó porque era previa al nuevo inicio. Establece una nueva fecha fin.');
+        }
         const res = await fetch('api/update_project_dates.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, campo: CAMPO_FECHA_ACTUAL, fecha: fecha || null }) });
         const json = await res.json();
-        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar'; }
-        else { cerrarModalFecha(); document.getElementById('modalFecha').style.display = 'none'; mostrarToast('Fecha del proyecto actualizada correctamente.', '✅'); setTimeout(() => location.reload(), 1200); }
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar'; return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, null, null);
+        cerrarModalFecha(); document.getElementById('modalFecha').style.display = 'none';
+        mostrarToast('Fecha del proyecto actualizada correctamente.', '✅');
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1200);
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '✓ Guardar'; }
 }
-
 function abrirModalFechaActividad(idActividad, campo, fechaActual) {
     ID_ACTIVIDAD_FECHA = idActividad; CAMPO_FECHA_ACTIVIDAD = campo;
     document.getElementById('tituloFechaActividad').textContent = campo === 'fecha_inicio' ? '📅 Modificar fecha de inicio' : '🏁 Modificar fecha límite';
-    document.getElementById('inputFechaActividad').value = fechaActual || '';
+    const input = document.getElementById('inputFechaActividad');
+    input.value = fechaActual || '';
+    const aviso = document.getElementById('inputFechaActividadAviso');
+    mostrarAvisoFecha(aviso, false);
+    const card = document.getElementById('actividad-' + idActividad);
+    const inicioActual = fechaSoloDia(card ? card.dataset.fechaInicio : '');
+    const limiteActual = fechaSoloDia(card ? card.dataset.fechaLimite : '');
+    const inicioProyecto = [FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+    if (campo === 'fecha_limite') {
+        const minimo = [inicioActual, inicioProyecto].filter(Boolean).sort().pop() || '';
+        if (minimo) input.min = minimo; else input.removeAttribute('min');
+    } else {
+        input.removeAttribute('min');
+
+    }
+    input.oninput = () => {
+        if (CAMPO_FECHA_ACTIVIDAD === 'fecha_inicio' && input.value && limiteActual && fechaSoloDia(input.value) > limiteActual) mostrarAvisoFecha(aviso, true, 'La fecha de inicio supera la fecha límite actual. Al guardar, se eliminará la fecha límite; establece una nueva fecha límite.');
+        else if (CAMPO_FECHA_ACTIVIDAD === 'fecha_inicio') mostrarAvisoFecha(aviso, false);
+    };
     const btn = document.getElementById('btnGuardarFechaActividad'); btn.disabled = false; btn.textContent = '✓ Guardar';
     document.getElementById('modalFechaActividad').classList.remove('hidden');
-    setTimeout(() => document.getElementById('inputFechaActividad').focus(), 100);
+    setTimeout(() => input.focus(), 100);
 }
-
 function cerrarModalFechaActividad() { document.getElementById('modalFechaActividad').classList.add('hidden'); CAMPO_FECHA_ACTIVIDAD = null; ID_ACTIVIDAD_FECHA = null; }
-
 async function guardarFechaActividad() {
     if (!CAMPO_FECHA_ACTIVIDAD || !ID_ACTIVIDAD_FECHA) return;
     const fecha = document.getElementById('inputFechaActividad').value;
-    const btn = document.getElementById('btnGuardarFechaActividad'); btn.disabled = true; btn.textContent = '⏳ Guardando...';
+    const btn = document.getElementById('btnGuardarFechaActividad');
+    const aviso = document.getElementById('inputFechaActividadAviso');
+    const card = document.getElementById('actividad-' + ID_ACTIVIDAD_FECHA);
+    const inicioActual = fechaSoloDia(card ? card.dataset.fechaInicio : '');
+    const limiteActual = fechaSoloDia(card ? card.dataset.fechaLimite : '');
+    const inicioMinimo = [inicioActual, FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+    if (CAMPO_FECHA_ACTIVIDAD === 'fecha_limite' && fecha && inicioMinimo && fecha < inicioMinimo) {
+        mostrarAvisoFecha(aviso, true, 'La fecha límite no puede ser anterior al inicio de la actividad ni al inicio del proyecto.'); return;
+    }
+    btn.disabled = true; btn.textContent = '⏳ Guardando...';
     try {
+        // Si se mueve el inicio después del límite, borrar el límite anterior para evitar fechas incoherentes.
+        if (CAMPO_FECHA_ACTIVIDAD === 'fecha_inicio' && fecha && limiteActual && fecha > limiteActual) {
+            const resLim = await fetch('api/update_activity_dates.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: ID_ACTIVIDAD_FECHA, campo: 'fecha_limite', fecha: null }) });
+            const jsonLim = await resLim.json();
+            if (jsonLim.error) { mostrarMensaje('error','❌ No se pudo eliminar la fecha límite',jsonLim.error); btn.disabled = false; btn.textContent = '✓ Guardar'; return; }
+            mostrarAvisoFecha(aviso, true, 'La fecha límite anterior se eliminó porque era previa al nuevo inicio. Establece una nueva fecha límite.');
+        }
         const res = await fetch('api/update_activity_dates.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: ID_ACTIVIDAD_FECHA, campo: CAMPO_FECHA_ACTIVIDAD, fecha: fecha || null }) });
         const json = await res.json();
-        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar'; }
-        else { cerrarModalFechaActividad(); document.getElementById('modalFechaActividad').style.display = 'none'; mostrarToast('Fecha de la actividad actualizada correctamente.', '✅'); setTimeout(() => location.reload(), 1200); }
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar'; return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, null, null);
+        cerrarModalFechaActividad(); document.getElementById('modalFechaActividad').style.display = 'none';
+        mostrarToast('Fecha de la actividad actualizada correctamente.', '✅');
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1200);
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '✓ Guardar'; }
 }
 
+/* ============================================================
+   ESTADO ACTIVIDAD
+   ============================================================ */
 function toggleEstadoMenu(e) { e.stopPropagation(); const menu = document.getElementById('estadoMenu'); if (!menu) return; menu.classList.toggle('open'); }
-
 async function cambiarEstadoActividad(id, nuevoEstado, e) {
     if (e) e.stopPropagation();
     const menu = document.getElementById('estadoMenu'); if (menu) menu.classList.remove('open');
-
-    // ✅ Validación: solo estados permitidos en el modal
-    if (!ESTADOS_MODAL_PERMITIDOS.includes(nuevoEstado)) {
-        mostrarMensaje('error','⛔ Estado no permitido','Solo puedes mover la actividad entre Por hacer, En curso y En revisión desde aquí.');
-        return;
-    }
-
+    if (!ESTADOS_MODAL_PERMITIDOS.includes(nuevoEstado)) { mostrarMensaje('error','⛔ Estado no permitido','Solo puedes mover la actividad entre Por hacer, En curso y En revisión desde aquí.'); return; }
     try {
         const res = await fetch('api/update_activity_status.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: id, estado: nuevoEstado }) });
         const json = await res.json();
         if (json.error) { mostrarMensaje('error','❌ Error', json.error); return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, id, nuevoEstado);
         mostrarToast('Estado de la actividad actualizado.', '✅');
-        setTimeout(() => location.reload(), 1200);
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1200);
     } catch (err) { mostrarMensaje('error','❌ Error', err.message); }
 }
-
 document.addEventListener('click', () => { const menu = document.getElementById('estadoMenu'); if (menu) menu.classList.remove('open'); });
 
-function abrirModalNuevaActividad() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.');
-        return;
+/* ============================================================
+   NUEVA ACTIVIDAD  (con validación de nombre duplicado)
+   ============================================================ */
+function fechaSoloDia(valor) {
+    if (!valor) return '';
+    return String(valor).replace('T', ' ').substring(0, 10);
+}
+function mostrarAvisoFecha(elemento, mostrar, texto = 'Establece una nueva fecha límite.') {
+    if (!elemento) return;
+    elemento.textContent = texto;
+    elemento.style.display = mostrar ? 'block' : 'none';
+}
+function validarFechasNuevaActividad() {
+    const inputInicio = document.getElementById('actFechaInicioProgramada');
+    const inputLimite = document.getElementById('actFecha');
+    const aviso = document.getElementById('actFechaAviso');
+    const ahoraLocal = new Date();
+    const hoyLocal = `${ahoraLocal.getFullYear()}-${String(ahoraLocal.getMonth()+1).padStart(2,'0')}-${String(ahoraLocal.getDate()).padStart(2,'0')}`;
+    const inicioActividad = (MODO_DISPONIBILIDAD === 'programar' ? fechaSoloDia(inputInicio.value) : hoyLocal);
+    const inicioProyecto = [FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+    const inicioMinimo = [inicioActividad, inicioProyecto].filter(Boolean).sort().pop() || '';
+    if (inicioMinimo) inputLimite.min = inicioMinimo;
+    else inputLimite.removeAttribute('min');
+    if (inputLimite.value && inicioMinimo && inputLimite.value < inicioMinimo) {
+        inputLimite.value = '';
+        mostrarAvisoFecha(aviso, true);
+    } else {
+        mostrarAvisoFecha(aviso, false);
     }
-    if (!PROYECTO_OPERATIVO) {
-        let msg = 'No puedes crear actividades en este momento.';
-        if (PROYECTO_ARCHIVADO) msg = 'El proyecto está archivado. Desarchívalo para crear actividades.';
-        else if (PROYECTO_PROGRAMADO) msg = 'El proyecto aún no se ha abierto.';
-        else if (PROYECTO_BLOQUEADO) msg = 'El proyecto está bloqueado.';
-        mostrarMensaje('error', PROYECTO_ARCHIVADO ? '📦 Proyecto archivado' : (PROYECTO_PROGRAMADO ? '⏳ Proyecto programado' : '🔒 Proyecto bloqueado'), msg);
+}
+
+function abrirModalNuevaActividad() {
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.'); return; }
+    if (!PROYECTO_GESTIONABLE) {
+        const msg = PROYECTO_ARCHIVADO ? 'El proyecto está archivado. Desarchívalo para crear actividades.' : 'El proyecto está bloqueado. Desbloquéalo para crear actividades.';
+        mostrarMensaje('error', PROYECTO_ARCHIVADO ? '📦 Proyecto archivado' : '🔒 Proyecto bloqueado', msg);
         return;
     }
     document.getElementById('actTitle').value = '';
     document.getElementById('actDesc').value = '';
     document.getElementById('actFecha').value = '';
-    document.getElementById('actFechaInicioProgramada').value = '';
+    mostrarAvisoFecha(document.getElementById('actFechaAviso'), false);
+    const inputFechaProgramada = document.getElementById('actFechaInicioProgramada');
+    const btnDisponibleAhora = document.getElementById('btnDispAhora');
+    inputFechaProgramada.value = '';
+    inputFechaProgramada.removeAttribute('min');
+    btnDisponibleAhora.disabled = false;
+    btnDisponibleAhora.title = '';
+    btnDisponibleAhora.style.opacity = '';
+    btnDisponibleAhora.style.cursor = '';
     document.getElementById('actAsignado').value = '';
     document.getElementById('actPorcentaje').value = '0';
     document.getElementById('porcentajeBar').style.width = '0%';
     document.getElementById('porcentajeBar').style.background = '#78BE20';
     resetPrioridadPicker();
-    cambiarDisponibilidad('ahora');
+    if (PROYECTO_PROGRAMADO) {
+        // La actividad no puede iniciar antes de la apertura del proyecto.
+        inputFechaProgramada.min = FECHA_APERTURA_PROYECTO;
+        inputFechaProgramada.value = FECHA_APERTURA_PROYECTO;
+        btnDisponibleAhora.disabled = true;
+        btnDisponibleAhora.title = 'El proyecto aún no abre. Programa la actividad para la fecha de apertura o después.';
+        btnDisponibleAhora.style.opacity = '0.5';
+        btnDisponibleAhora.style.cursor = 'not-allowed';
+        cambiarDisponibilidad('programar');
+    } else {
+        cambiarDisponibilidad('ahora');
+    }
     document.getElementById('modalActividad').classList.remove('hidden');
     setTimeout(() => document.getElementById('actTitle').focus(), 100);
 }
-
 function cerrarModalActividad() { document.getElementById('modalActividad').classList.add('hidden'); }
 
+/* 🔥 Valida que no exista otra actividad con el mismo título (case-insensitive) */
+function existeActividadConNombre(titulo) {
+    const normalizado = (titulo || '').trim().toLowerCase();
+    if (!normalizado) return false;
+    const cards = document.querySelectorAll('.project-card[data-titulo]');
+    for (const card of cards) {
+        const t = (card.getAttribute('data-titulo') || '').trim().toLowerCase();
+        if (t === normalizado) return true;
+    }
+    return false;
+}
+
 async function crearActividad() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.');
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede crear actividades.'); return; }
+    if (!PROYECTO_GESTIONABLE) {
+        mostrarMensaje('error', '⛔ Proyecto no disponible', PROYECTO_ARCHIVADO ? 'El proyecto está archivado.' : 'El proyecto está bloqueado.');
         return;
     }
     const titulo = document.getElementById('actTitle').value.trim();
@@ -2560,30 +1924,99 @@ async function crearActividad() {
     const asignado = document.getElementById('actAsignado').value;
     const porcentaje = parseFloat(document.getElementById('actPorcentaje').value) || 0;
     let fecha_inicio = null; let estado = 'por_hacer';
+
     if (MODO_DISPONIBILIDAD === 'programar') {
         fecha_inicio = document.getElementById('actFechaInicioProgramada').value;
         estado = 'programado';
         if (!fecha_inicio) { mostrarMensaje('error','⚠️ Falta fecha','Selecciona la fecha y hora de apertura para la actividad programada.'); return; }
+        if (PROYECTO_PROGRAMADO && FECHA_APERTURA_PROYECTO && fecha_inicio < FECHA_APERTURA_PROYECTO) {
+            mostrarMensaje('error','⚠️ Fecha anterior a la apertura','La actividad debe programarse para la misma fecha y hora de apertura del proyecto o para una posterior.');
+            return;
+        }
+    } else {
+        if (PROYECTO_PROGRAMADO) {
+            mostrarMensaje('error','⏳ Proyecto programado','No puedes crear actividades como disponibles ahora. Programa su apertura para una fecha igual o posterior a la apertura del proyecto.');
+            cambiarDisponibilidad('programar');
+            return;
+        }
+        const ahora = new Date();
+        const yyyy = ahora.getFullYear();
+        const mm = String(ahora.getMonth() + 1).padStart(2, '0');
+        const dd = String(ahora.getDate()).padStart(2, '0');
+        const hh = String(ahora.getHours()).padStart(2, '0');
+        const min = String(ahora.getMinutes()).padStart(2, '0');
+        const ss = String(ahora.getSeconds()).padStart(2, '0');
+        fecha_inicio = `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+        estado = 'por_hacer';
     }
     if (!titulo) { mostrarMensaje('error','⚠️ Falta nombre','Escribe un nombre para la actividad.'); return; }
-    if (fecha_inicio && fecha_limite && fecha_inicio.split('T')[0] > fecha_limite) { mostrarMensaje('error','⚠️ Fechas inválidas','La fecha de apertura no puede ser posterior a la fecha límite.'); return; }
+
+    // 🔥 VALIDACIÓN DE NOMBRE DUPLICADO
+    if (existeActividadConNombre(titulo)) {
+        mostrarMensaje('error', '⚠️ Nombre en uso', 'Ya hay una actividad con este nombre. Elige otro.');
+        setTimeout(() => { const input = document.getElementById('actTitle'); if (input) { input.focus(); input.select(); } }, 200);
+        return;
+    }
+
+    const inicioActividadDia = fechaSoloDia(fecha_inicio);
+    const inicioMinimoActividad = [inicioActividadDia, FECHA_INICIO_PROYECTO, FECHA_APERTURA_PROYECTO ? FECHA_APERTURA_PROYECTO.substring(0, 10) : ''].filter(Boolean).sort().pop() || '';
+    if (fecha_limite && inicioMinimoActividad && fecha_limite < inicioMinimoActividad) {
+        document.getElementById('actFecha').value = '';
+        mostrarAvisoFecha(document.getElementById('actFechaAviso'), true);
+        mostrarMensaje('error','⚠️ Fecha límite eliminada','La fecha límite no puede ser anterior al inicio de la actividad ni al inicio del proyecto. Establece una nueva fecha límite.');
+        return;
+    }
     if (porcentaje < 0 || porcentaje > 100) { mostrarMensaje('error','⚠️ Porcentaje inválido','El porcentaje debe estar entre 0 y 100.'); return; }
-    const res = await fetch('api/create_activity.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, titulo, descripcion, fecha: fecha_limite, fecha_inicio: fecha_inicio, prioridad, asignado_a: asignado || null, porcentaje_aporte: porcentaje, estado: estado }) });
-    const json = await res.json();
-    if (json.error) mostrarMensaje('error','❌ Error', json.error);
-    else location.reload();
+    
+    const btn = document.querySelector('.btn-crear-actividad');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Creando...'; }
+    
+    try {
+        const res = await fetch('api/create_activity.php', { 
+            method:'POST', 
+            headers:{'Content-Type':'application/json'}, 
+            body: JSON.stringify({ 
+                id_proyecto: PROYECTO_ID, 
+                titulo, 
+                descripcion, 
+                fecha: fecha_limite, 
+                fecha_inicio, 
+                prioridad, 
+                asignado_a: asignado || null, 
+                porcentaje_aporte: porcentaje, 
+                estado 
+            }) 
+        });
+        const json = await res.json();
+        if (json.error) { 
+            mostrarMensaje('error','❌ Error', json.error); 
+            if (btn) { btn.disabled = false; btn.textContent = '✓ Crear actividad'; }
+            return; 
+        }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, json.id_actividad, estado);
+        if (!requirioConfirmacion) { 
+            mostrarToast('Actividad creada correctamente.', '✅'); 
+            setTimeout(() => location.reload(), 1200); 
+        } else { 
+            mostrarToast('Actividad creada. Revisa el cambio de columna.', '✅'); 
+        }
+    } catch (e) { 
+        mostrarMensaje('error','❌ Error', e.message); 
+        if (btn) { btn.disabled = false; btn.textContent = '✓ Crear actividad'; }
+    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    const input = document.getElementById('actPorcentaje');
-    const bar = document.getElementById('porcentajeBar');
+    const input = document.getElementById('actPorcentaje'); const bar = document.getElementById('porcentajeBar');
     if (input && bar) { input.addEventListener('input', () => { const pct = Math.min(100, Math.max(0, parseFloat(input.value) || 0)); bar.style.width = pct + '%'; bar.style.background = pct >= 100 ? '#027a35' : (pct >= 50 ? '#266cb4' : '#78BE20'); }); }
     actualizarTotalesModal();
 });
 
+/* ============================================================
+   PORCENTAJES
+   ============================================================ */
 function abrirModalPorcentajes() { if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes ajustar porcentajes ahora.'); return; } document.getElementById('modalPorcentajes').classList.remove('hidden'); actualizarTotalesModal(); }
 function cerrarModalPorcentajes() { document.getElementById('modalPorcentajes').classList.add('hidden'); }
-
 function actualizarTotalesModal() {
     let total = 0;
     document.querySelectorAll('.pct-input').forEach(i => total += parseFloat(i.value) || 0);
@@ -2594,9 +2027,7 @@ function actualizarTotalesModal() {
     if (summary) { summary.classList.remove('ok','warn','error'); summary.classList.add(total === 100 ? 'ok' : (total < 100 ? 'warn' : 'error')); }
     if (btn) { btn.disabled = total > 100; btn.style.opacity = total > 100 ? '0.5' : '1'; btn.style.cursor = total > 100 ? 'not-allowed' : 'pointer'; }
 }
-
 document.addEventListener('input', (e) => { if (e.target.classList.contains('pct-input')) actualizarTotalesModal(); });
-
 async function guardarPorcentajes() {
     const cambios = []; let total = 0;
     document.querySelectorAll('.pct-input').forEach(i => { const pct = parseFloat(i.value) || 0; total += pct; cambios.push({ id_actividad: i.dataset.id, porcentaje_aporte: pct }); });
@@ -2605,17 +2036,18 @@ async function guardarPorcentajes() {
     try {
         const res = await fetch('api/update_activity_percentages.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, cambios }) });
         const json = await res.json();
-        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar cambios'; }
-        else { mostrarMensaje('ok','✅ Porcentajes actualizados','Los porcentajes se guardaron correctamente.', () => location.reload()); }
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Guardar cambios'; return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, null, null);
+        if (!requirioConfirmacion) mostrarMensaje('ok','✅ Porcentajes actualizados','Los porcentajes se guardaron correctamente.', () => location.reload());
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '✓ Guardar cambios'; }
 }
 
+/* ============================================================
+   ARCHIVAR / DESARCHIVAR / ELIMINAR PROYECTO
+   ============================================================ */
 function archivarProyecto() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede archivar el proyecto.');
-        return;
-    }
-    if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes archivar un proyecto no operativo.'); return; }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede archivar el proyecto.'); return; }
+    if (!PROYECTO_GESTIONABLE) { mostrarMensaje('error','⏳','No puedes archivar un proyecto bloqueado o archivado.'); return; }
     mostrarConfirmacion('📦 Archivar proyecto','¿Archivar este proyecto? Podrás encontrarlo después en "Proyectos archivados".', async () => {
         const res = await fetch('api/archive_project.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, accion: 'archivar' }) });
         const json = await res.json();
@@ -2623,7 +2055,6 @@ function archivarProyecto() {
         else mostrarMensaje('ok','✅ Proyecto archivado','El proyecto fue archivado.', () => location.href = 'projects.php?archivados=1');
     });
 }
-
 function desarchivarProyecto() {
     if (!PROYECTO_ARCHIVADO) { mostrarMensaje('error','⏳','Este proyecto no está archivado.'); return; }
     mostrarConfirmacion('📂 Desarchivar proyecto','¿Desarchivar este proyecto? Volverá a la lista de proyectos activos.', async () => {
@@ -2633,13 +2064,9 @@ function desarchivarProyecto() {
         else mostrarMensaje('ok','✅ Proyecto desarchivado','El proyecto fue desarchivado y ya está activo.', () => location.href = 'projects.php');
     });
 }
-
 function eliminarProyecto() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede eliminar el proyecto.');
-        return;
-    }
-    if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes eliminar un proyecto no operativo.'); return; }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede eliminar el proyecto.'); return; }
+    if (!PROYECTO_GESTIONABLE) { mostrarMensaje('error','⏳','No puedes eliminar un proyecto bloqueado o archivado.'); return; }
     mostrarConfirmacion('🗑️ Eliminar proyecto','¿Eliminar este proyecto? Esta acción es definitiva y no se puede deshacer.', async () => {
         const res = await fetch('api/delete_project.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_proyecto: PROYECTO_ID, accion: 'eliminar' }) });
         const json = await res.json();
@@ -2648,17 +2075,39 @@ function eliminarProyecto() {
     });
 }
 
-function abrirModalInvitar() { if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes invitar usuarios ahora.'); return; } document.getElementById('modalInvitar').classList.remove('hidden'); }
+/* ============================================================
+   INVITAR
+   ============================================================ */
+function abrirModalInvitar() {
+    if (!PROYECTO_GESTIONABLE) { mostrarMensaje('error','⏳', PROYECTO_ARCHIVADO ? 'No puedes invitar usuarios porque el proyecto está archivado.' : 'No puedes invitar usuarios porque el proyecto está bloqueado.'); return; }
+    document.getElementById('modalInvitar').classList.remove('hidden');
+}
 function cerrarModalInvitar() { document.getElementById('modalInvitar').classList.add('hidden'); }
-function validarFormInvite() { const email = document.getElementById('inviteEmail').value.trim(); const rol = document.getElementById('inviteRol').value; const valido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && rol; document.getElementById('btnEnviarInvitacion').disabled = !valido; }
+const ROLES_INVITABLES = ROL_INVITADOR_PROYECTO === 'administrador'
+    ? ['administrador', 'responsable', 'visualizador']
+    : (ROL_INVITADOR_PROYECTO === 'responsable' ? ['responsable', 'visualizador'] : ['visualizador']);
+function validarFormInvite() {
+    const email = document.getElementById('inviteEmail').value.trim();
+    const rol = document.getElementById('inviteRol').value;
+    const valido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && ROLES_INVITABLES.includes(rol);
+    document.getElementById('btnEnviarInvitacion').disabled = !valido;
+}
 function copiarLink() { const input = document.getElementById('inviteLink'); input.select(); document.execCommand('copy'); mostrarMensaje('ok','✅ Link copiado','El link está en tu portapapeles.'); }
-
 async function enviarInvitacion() {
+    if (!PROYECTO_GESTIONABLE) {
+        mostrarMensaje('error','⛔ Proyecto no disponible', PROYECTO_ARCHIVADO ? 'El proyecto está archivado.' : 'El proyecto está bloqueado.');
+        return;
+    }
     const email = document.getElementById('inviteEmail').value.trim();
     const rol = document.getElementById('inviteRol').value;
     const btn = document.getElementById('btnEnviarInvitacion');
     const status = document.getElementById('sendStatus');
-    if (!email || !rol) return;
+    if (!email || !ROLES_INVITABLES.includes(rol)) {
+        status.className = 'send-status error';
+        status.textContent = '❌ No tienes permiso para asignar ese rol.';
+        validarFormInvite();
+        return;
+    }
     btn.disabled = true; btn.textContent = '⏳ Enviando...';
     status.className = 'send-status'; status.textContent = '';
     try {
@@ -2669,9 +2118,11 @@ async function enviarInvitacion() {
     } catch (e) { status.className = 'send-status error'; status.textContent = '❌ Error: ' + e.message; }
     btn.disabled = false; btn.textContent = '✉️ Enviar invitación';
 }
-
 function renderInvitaciones() { const cont = document.getElementById('inviteList'); if (!invitaciones.length) { cont.innerHTML = ''; return; } cont.innerHTML = invitaciones.map(i => `<div class="invite-item">✉️ <b>${escapeHtml(i.email)}</b><span class="invite-item-rol">${i.rol}</span></div>`).join(''); }
 
+/* ============================================================
+   DETALLE ACTIVIDAD
+   ============================================================ */
 async function abrirDetalleActividad(id) {
     ACTIVIDAD_ID_ACTUAL = id;
     const modal = document.getElementById('modalDetalleActividad');
@@ -2701,9 +2152,7 @@ function renderDetalleActividad(data) {
     const proyectoEstaBloqueado = PROYECTO_BLOQUEADO;
     const proyectoEstaArchivado = PROYECTO_ARCHIVADO;
     const proyectoEstaProgramado = PROYECTO_PROGRAMADO;
-    
     const esSuActividad = (a.responsables && a.responsables.some(r => r.id_usuario == USER_ID)) || (a.asignado_a == USER_ID);
-
     const puedeEditarPrioridad = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeEditarFechas = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeEditarEstado = (userRol === 'administrador' || (userRol === 'responsable' && esSuActividad)) && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
@@ -2712,10 +2161,7 @@ function renderDetalleActividad(data) {
     const puedeEliminar = userRol === 'administrador' && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeBloquear = userRol === 'administrador' && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
     const puedeDesbloquear = userRol === 'administrador' && estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-    
-    // ✅ CAMBIO: agregar responsable solo lo puede hacer el admin
     const puedeAgregarResponsable = (userRol === 'administrador') && !estaBloqueada && !proyectoEstaBloqueado && !proyectoEstaProgramado && !proyectoEstaArchivado;
-
     const radius = 35;
     const circumference = 2 * Math.PI * radius;
     const dashValue = (pct / 100) * circumference;
@@ -2727,15 +2173,10 @@ function renderDetalleActividad(data) {
             const ini = inicialesJS(r.nombre_completo);
             responsablesHtml += `<span class="resp-avatar-mini" title="${escapeHtml(r.nombre_completo)}">${ini}</span><span class="resp-name">${escapeHtml(r.nombre_completo)}</span>`;
         });
-        if (puedeAgregarResponsable) {
-            responsablesHtml += `<div class="sin-asignar-wrapper" onclick="abrirModalAgregarResponsable(${a.id_actividad})" title="Agregar otro responsable"><span class="sin-asignar-text" style="padding:2px 8px; font-size:9pt;"><span class="sin-asignar-default">+ Agregar</span><span class="sin-asignar-btn-label">➕ Agregar</span></span></div>`;
-        }
+        if (puedeAgregarResponsable) responsablesHtml += `<div class="sin-asignar-wrapper" onclick="abrirModalAgregarResponsable(${a.id_actividad})" title="Agregar otro responsable"><span class="sin-asignar-text" style="padding:2px 8px; font-size:9pt;"><span class="sin-asignar-default">+ Agregar</span><span class="sin-asignar-btn-label">➕ Agregar</span></span></div>`;
     } else {
-        if (puedeAgregarResponsable) {
-            responsablesHtml = `<div class="sin-asignar-wrapper" onclick="abrirModalAgregarResponsable(${a.id_actividad})" title="Agregar responsable"><span class="sin-asignar-text"><span class="sin-asignar-default">Sin asignar</span><span class="sin-asignar-btn-label">➕ Agregar responsable</span></span></div>`;
-        } else {
-            responsablesHtml = '<span style="color:#94a3b8;">Sin asignar</span>';
-        }
+        if (puedeAgregarResponsable) responsablesHtml = `<div class="sin-asignar-wrapper" onclick="abrirModalAgregarResponsable(${a.id_actividad})" title="Agregar responsable"><span class="sin-asignar-text"><span class="sin-asignar-default">Sin asignar</span><span class="sin-asignar-btn-label">➕ Agregar responsable</span></span></div>`;
+        else responsablesHtml = '<span style="color:#94a3b8;">Sin asignar</span>';
     }
 
     let adjuntosHtml = '';
@@ -2748,113 +2189,33 @@ function renderDetalleActividad(data) {
             const nombre = ad.tipo === 'enlace' ? ad.url_externa : ad.nombre_archivo;
             adjuntosHtml += `<a class="adjunto-item ${clase}" href="${escapeHtml(url)}" target="_blank" rel="noopener"><span class="adjunto-icon">${icon}</span><span class="adjunto-name">${escapeHtml(nombre)}</span></a>`;
         });
-    } else { adjuntosHtml = '<span style="color:#94a3b8;font-size:10pt;font-style:italic;">Sin evidencias</span>'; }
+    } else adjuntosHtml = '<span style="color:#94a3b8;font-size:10pt;font-style:italic;">Sin evidencias</span>';
 
     let comentariosHtml = '';
     if (comentarios.length) {
         comentarios.forEach(c => { comentariosHtml += `<div class="comentario-item"><div class="comentario-meta"><b>${escapeHtml(c.nombre_completo)}</b><span>·</span><span>${new Date(c.creado_en).toLocaleString('es-MX')}</span></div><div class="comentario-texto">${escapeHtml(c.contenido)}</div></div>`; });
-    } else { comentariosHtml = '<span style="color:#94a3b8;font-size:10pt;font-style:italic;">Sin comentarios</span>'; }
+    } else comentariosHtml = '<span style="color:#94a3b8;font-size:10pt;font-style:italic;">Sin comentarios</span>';
 
     let avisoBloqueo = '';
-    if (estaBloqueada) { avisoBloqueo = `<div class="actividad-bloqueo-aviso"><div class="bloqueo-icon">🔒</div><div class="bloqueo-text"><b>Actividad bloqueada</b>Motivo: ${escapeHtml(a.motivo_bloqueo || 'Sin motivo especificado')}</div></div>`; }
-    else if (proyectoEstaArchivado) { avisoBloqueo = `<div class="actividad-bloqueo-aviso" style="background:#fffbe6; border-bottom-color:#FDC60A;"><div class="bloqueo-icon">📦</div><div class="bloqueo-text" style="color:#5c4500;"><b style="color:#b58900;">Proyecto archivado</b>El proyecto está archivado. No se puede modificar ni comentar hasta desarchivarlo.</div></div>`; }
-    else if (proyectoEstaProgramado) { avisoBloqueo = `<div class="actividad-bloqueo-aviso" style="background:#fff7ed; border-bottom-color:#F08217;"><div class="bloqueo-icon">⏳</div><div class="bloqueo-text" style="color:#78350f;"><b style="color:#F08217;">Proyecto programado</b>Este proyecto aún no se ha abierto.</div></div>`; }
-    else if (proyectoEstaBloqueado) { avisoBloqueo = `<div class="actividad-bloqueo-aviso"><div class="bloqueo-icon">🔒</div><div class="bloqueo-text"><b>Proyecto bloqueado</b>No se pueden subir archivos ni comentar hasta desbloquear el proyecto.</div></div>`; }
+    if (estaBloqueada) avisoBloqueo = `<div class="actividad-bloqueo-aviso"><div class="bloqueo-icon">🔒</div><div class="bloqueo-text"><b>Actividad bloqueada</b>Motivo: ${escapeHtml(a.motivo_bloqueo || 'Sin motivo especificado')}</div></div>`;
+    else if (proyectoEstaArchivado) avisoBloqueo = `<div class="actividad-bloqueo-aviso" style="background:#fffbe6; border-bottom-color:#FDC60A;"><div class="bloqueo-icon">📦</div><div class="bloqueo-text" style="color:#5c4500;"><b style="color:#b58900;">Proyecto archivado</b>El proyecto está archivado. No se puede modificar ni comentar hasta desarchivarlo.</div></div>`;
+    else if (proyectoEstaProgramado) avisoBloqueo = `<div class="actividad-bloqueo-aviso" style="background:#fff7ed; border-bottom-color:#F08217;"><div class="bloqueo-icon">⏳</div><div class="bloqueo-text" style="color:#78350f;"><b style="color:#F08217;">Proyecto programado</b>Este proyecto aún no se ha abierto.</div></div>`;
+    else if (proyectoEstaBloqueado) avisoBloqueo = `<div class="actividad-bloqueo-aviso"><div class="bloqueo-icon">🔒</div><div class="bloqueo-text"><b>Proyecto bloqueado</b>No se pueden subir archivos ni comentar hasta desbloquear el proyecto.</div></div>`;
 
     let prioridadHtml;
     if (puedeEditarPrioridad) {
-        prioridadHtml = `
-            <div style="position:relative; display:inline-block;">
-                <span class="prioridad-selector" id="prioridadSelector" onclick="togglePrioridadMenu(event)" title="Cambiar prioridad">
-                    <span class="prioridad-default" style="color:${prioColor}; font-weight:600;"><span class="prioridad-dot" style="background:${prioColor};"></span> ${prioLabel}</span>
-                    <span class="prioridad-hover">✏️ Cambiar prioridad</span>
-                </span>
-                <div class="prioridad-menu" id="prioridadMenu">
-                    <div class="prioridad-opcion ${a.prioridad === 'baja' ? 'activa' : ''}" data-prio="baja" onclick="cambiarPrioridad('${a.id_actividad}', 'baja', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.baja};"></span><span>Baja</span><span class="check">✓</span></div>
-                    <div class="prioridad-opcion ${a.prioridad === 'media' ? 'activa' : ''}" data-prio="media" onclick="cambiarPrioridad('${a.id_actividad}', 'media', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.media};"></span><span>Media</span><span class="check">✓</span></div>
-                    <div class="prioridad-opcion ${a.prioridad === 'alta' ? 'activa' : ''}" data-prio="alta" onclick="cambiarPrioridad('${a.id_actividad}', 'alta', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.alta};"></span><span>Alta</span><span class="check">✓</span></div>
-                    <div class="prioridad-opcion ${a.prioridad === 'critica' ? 'activa' : ''}" data-prio="critica" onclick="cambiarPrioridad('${a.id_actividad}', 'critica', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.critica};"></span><span>Crítica</span><span class="check">✓</span></div>
-                </div>
-            </div>
-        `;
-    } else { prioridadHtml = `<span style="color:${prioColor}; font-weight:600;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${prioColor};margin-right:4px;"></span>${prioLabel}</span>`; }
+        prioridadHtml = `<div style="position:relative; display:inline-block;"><span class="prioridad-selector" id="prioridadSelector" onclick="togglePrioridadMenu(event)" title="Cambiar prioridad"><span class="prioridad-default" style="color:${prioColor}; font-weight:600;"><span class="prioridad-dot" style="background:${prioColor};"></span> ${prioLabel}</span><span class="prioridad-hover">✏️ Cambiar prioridad</span></span><div class="prioridad-menu" id="prioridadMenu"><div class="prioridad-opcion ${a.prioridad === 'baja' ? 'activa' : ''}" data-prio="baja" onclick="cambiarPrioridad('${a.id_actividad}', 'baja', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.baja};"></span><span>Baja</span><span class="check">✓</span></div><div class="prioridad-opcion ${a.prioridad === 'media' ? 'activa' : ''}" data-prio="media" onclick="cambiarPrioridad('${a.id_actividad}', 'media', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.media};"></span><span>Media</span><span class="check">✓</span></div><div class="prioridad-opcion ${a.prioridad === 'alta' ? 'activa' : ''}" data-prio="alta" onclick="cambiarPrioridad('${a.id_actividad}', 'alta', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.alta};"></span><span>Alta</span><span class="check">✓</span></div><div class="prioridad-opcion ${a.prioridad === 'critica' ? 'activa' : ''}" data-prio="critica" onclick="cambiarPrioridad('${a.id_actividad}', 'critica', event)"><span class="opcion-dot" style="background: ${PRIO_COLORS.critica};"></span><span>Crítica</span><span class="check">✓</span></div></div></div>`;
+    } else prioridadHtml = `<span style="color:${prioColor}; font-weight:600;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${prioColor};margin-right:4px;"></span>${prioLabel}</span>`;
 
     const fechaInicioHtml = puedeEditarFechas ? `<span class="fecha-editable-actividad" onclick="abrirModalFechaActividad(${a.id_actividad}, 'fecha_inicio', '${a.fecha_inicio || ''}')" title="Modificar fecha de inicio"><span class="fecha-default">📅 ${formatearFecha(a.fecha_inicio)}</span><span class="fecha-hover">✏️ Modificar inicio</span></span>` : `<span>📅 ${formatearFecha(a.fecha_inicio)}</span>`;
     const fechaLimiteHtml = puedeEditarFechas ? `<span class="fecha-editable-actividad" onclick="abrirModalFechaActividad(${a.id_actividad}, 'fecha_limite', '${a.fecha_limite || ''}')" title="Modificar fecha límite"><span class="fecha-default">🏁 ${formatearFecha(a.fecha_limite)}</span><span class="fecha-hover">✏️ Modificar límite</span></span>` : `<span>🏁 ${formatearFecha(a.fecha_limite)}</span>`;
 
-    /* ============================================================
-       ✅ CAMBIO: El menú de estados del modal SOLO muestra:
-       Por hacer, En curso, En revisión
-       ============================================================ */
     let estadoHtml;
     if (puedeEditarEstado) {
-        estadoHtml = `
-            <div style="position:relative; display:inline-block;">
-                <span class="estado-editable-actividad" onclick="toggleEstadoMenu(event)" title="Cambiar estado">
-                    <span class="estado-default" style="color:${estadoColor}; font-weight:600;">${estadoIcon} ${estadoLabel}</span>
-                    <span class="estado-hover">✏️ Cambiar estado</span>
-                </span>
-                <div class="estado-menu" id="estadoMenu">
-                    <div class="estado-opcion ${a.estado === 'por_hacer' ? 'activa' : ''}" data-estado="por_hacer" onclick="cambiarEstadoActividad(${a.id_actividad}, 'por_hacer', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.por_hacer};"></span><span>📝 Por hacer</span><span class="check">✓</span></div>
-                    <div class="estado-opcion ${a.estado === 'en_curso' ? 'activa' : ''}" data-estado="en_curso" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_curso', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_curso};"></span><span>🔄 En curso</span><span class="check">✓</span></div>
-                    <div class="estado-opcion ${a.estado === 'en_revision' ? 'activa' : ''}" data-estado="en_revision" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_revision', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_revision};"></span><span>⏳ En revisión</span><span class="check">✓</span></div>
-                </div>
-            </div>
-        `;
-    } else { estadoHtml = `<span style="color:${estadoColor}; font-weight:600;">${estadoIcon} ${estadoLabel}</span>`; }
+        estadoHtml = `<div style="position:relative; display:inline-block;"><span class="estado-editable-actividad" onclick="toggleEstadoMenu(event)" title="Cambiar estado"><span class="estado-default" style="color:${estadoColor}; font-weight:600;">${estadoIcon} ${estadoLabel}</span><span class="estado-hover">✏️ Cambiar estado</span></span><div class="estado-menu" id="estadoMenu"><div class="estado-opcion ${a.estado === 'por_hacer' ? 'activa' : ''}" data-estado="por_hacer" onclick="cambiarEstadoActividad(${a.id_actividad}, 'por_hacer', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.por_hacer};"></span><span>📝 Por hacer</span><span class="check">✓</span></div><div class="estado-opcion ${a.estado === 'en_curso' ? 'activa' : ''}" data-estado="en_curso" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_curso', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_curso};"></span><span>🔄 En curso</span><span class="check">✓</span></div><div class="estado-opcion ${a.estado === 'en_revision' ? 'activa' : ''}" data-estado="en_revision" onclick="cambiarEstadoActividad(${a.id_actividad}, 'en_revision', event)"><span class="opcion-dot" style="background:${ESTADO_COLORS.en_revision};"></span><span>⏳ En revisión</span><span class="check">✓</span></div></div></div>`;
+    } else estadoHtml = `<span style="color:${estadoColor}; font-weight:600;">${estadoIcon} ${estadoLabel}</span>`;
 
-    let html = `
-        ${avisoBloqueo}
-        <div class="actividad-header">
-            <div class="actividad-pct-circle">
-                <svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="6"/><circle cx="40" cy="40" r="${radius}" fill="none" stroke="#78BE20" stroke-width="6" stroke-dasharray="${dashValue} ${dashResto}" stroke-dashoffset="0" stroke-linecap="round"/></svg>
-                <span class="pct-value">${pct}%</span>
-                <span class="pct-label">del proyecto</span>
-            </div>
-            <div class="actividad-header-info">
-                <div class="actividad-header-title">${estaBloqueada ? '🔒 ' : ''}${escapeHtml(a.titulo)}</div>
-                <div class="actividad-header-meta">
-                    ${fechaInicioHtml}<span>·</span>${fechaLimiteHtml}<span>·</span>${prioridadHtml}<span>·</span>${estadoHtml}
-                </div>
-                <div class="actividad-header-responsables">
-                    <span style="font-weight:600;color:var(--rtp-guinda);">Responsables:</span> ${responsablesHtml}
-                </div>
-            </div>
-            <button class="actividad-close" onclick="cerrarDetalleActividad()">×</button>
-        </div>
-        <div class="actividad-body">
-            <div class="actividad-section">
-                <div class="actividad-section-title">📄 Descripción</div>
-                <div class="actividad-descripcion">${a.descripcion ? escapeHtml(a.descripcion) : '<em style="color:#94a3b8;">Sin descripción</em>'}</div>
-            </div>
-            <div class="actividad-section">
-                <div class="actividad-section-title">📎 Evidencias (${adjuntos.length})</div>
-                <div class="adjuntos-list">${adjuntosHtml}</div>
-            </div>
-            <div class="actividad-section">
-                <div class="actividad-section-title">💬 Comentarios (${comentarios.length})</div>
-                <div class="comentarios-list">${comentariosHtml}</div>
-                ${puedeComentar ? `
-                    <div class="comentario-box">
-                        <textarea id="nuevoComentario" placeholder="${estaBloqueada ? 'Comenta sobre el bloqueo (admin y responsable)...' : 'Escribe un comentario...'}"></textarea>
-                        <div class="comentario-actions">
-                            ${puedeSubir ? `<div class="btn-cargar-wrapper"><button class="btn-cargar" id="btnCargar" onclick="toggleCargarMenu(event)">📎 Cargar</button><div class="cargar-menu" id="cargarMenu"><button onclick="cargarArchivo('archivo')"><span class="menu-icon">📄</span> Subir archivo</button><button onclick="cargarArchivo('imagen')"><span class="menu-icon">🖼</span> Subir imagen</button><button onclick="cargarEnlace()"><span class="menu-icon">🔗</span> Pegar enlace</button></div></div>` : (estaBloqueada || proyectoEstaBloqueado || proyectoEstaProgramado || proyectoEstaArchivado ? `<div class="btn-cargar-disabled" title="No puedes subir archivos ahora">🔒 Cargar</div>` : '')}
-                            <button class="btn-enviar" id="btnEnviarComentario" onclick="enviarComentario()" disabled>📤 Enviar</button>
-                        </div>
-                    </div>
-                    ${estaBloqueada ? `<div class="comentario-aviso-bloqueo">💡 <b>Nota:</b> Mientras la actividad esté bloqueada, los archivos están deshabilitados.</div>` : ''}
-                ` : `<div class="permiso-aviso">${proyectoEstaArchivado ? '📦 El proyecto está archivado. Desarchívalo para poder comentar y subir archivos.' : '⏳ El proyecto aún no está disponible. No puedes comentar ni subir archivos hasta que se abra.'}</div>`}
-            </div>
-        </div>
-        <div class="actividad-footer">
-            <div class="actividad-footer-left"><button class="btn-modal secondary" onclick="cerrarDetalleActividad()">← Cerrar</button></div>
-            <div class="actividad-footer-right">
-                ${puedeBloquear ? `<button class="btn-modal warning" onclick="bloquearActividad(${a.id_actividad})">🔒 Bloquear actividad</button>` : ''}
-                ${puedeDesbloquear ? `<button class="btn-modal naranja" onclick="desbloquearActividad(${a.id_actividad})">🔓 Desbloquear actividad</button>` : ''}
-                ${puedeEliminar ? `<button class="btn-modal danger" onclick="eliminarActividad(${a.id_actividad})">🗑️ Eliminar actividad</button>` : ''}
-            </div>
-        </div>
-    `;
+    let html = `${avisoBloqueo}<div class="actividad-header"><div class="actividad-pct-circle"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="6"/><circle cx="40" cy="40" r="${radius}" fill="none" stroke="#78BE20" stroke-width="6" stroke-dasharray="${dashValue} ${dashResto}" stroke-dashoffset="0" stroke-linecap="round"/></svg><span class="pct-value">${pct}%</span><span class="pct-label">del proyecto</span></div><div class="actividad-header-info"><div class="actividad-header-title">${estaBloqueada ? '🔒 ' : ''}${escapeHtml(a.titulo)}</div><div class="actividad-header-meta">${fechaInicioHtml}<span>·</span>${fechaLimiteHtml}<span>·</span>${prioridadHtml}<span>·</span>${estadoHtml}</div><div class="actividad-header-responsables"><span style="font-weight:600;color:var(--rtp-guinda);">Responsables:</span> ${responsablesHtml}</div></div><button class="actividad-close" onclick="cerrarDetalleActividad()">×</button></div><div class="actividad-body"><div class="actividad-section"><div class="actividad-section-title">📄 Descripción</div><div class="actividad-descripcion">${a.descripcion ? escapeHtml(a.descripcion) : '<em style="color:#94a3b8;">Sin descripción</em>'}</div></div><div class="actividad-section"><div class="actividad-section-title">📎 Evidencias (${adjuntos.length})</div><div class="adjuntos-list">${adjuntosHtml}</div></div><div class="actividad-section"><div class="actividad-section-title">💬 Comentarios (${comentarios.length})</div><div class="comentarios-list">${comentariosHtml}</div>${puedeComentar ? `<div class="comentario-box"><textarea id="nuevoComentario" placeholder="${estaBloqueada ? 'Comenta sobre el bloqueo (admin y responsable)...' : 'Escribe un comentario...'}"></textarea><div class="comentario-actions">${puedeSubir ? `<div class="btn-cargar-wrapper"><button class="btn-cargar" id="btnCargar" onclick="toggleCargarMenu(event)">📎 Cargar</button><div class="cargar-menu" id="cargarMenu"><button onclick="cargarArchivo('archivo')"><span class="menu-icon">📄</span> Subir archivo</button><button onclick="cargarArchivo('imagen')"><span class="menu-icon">🖼</span> Subir imagen</button><button onclick="cargarEnlace()"><span class="menu-icon">🔗</span> Pegar enlace</button></div></div>` : (estaBloqueada || proyectoEstaBloqueado || proyectoEstaProgramado || proyectoEstaArchivado ? `<div class="btn-cargar-disabled" title="No puedes subir archivos ahora">🔒 Cargar</div>` : '')}<button class="btn-enviar" id="btnEnviarComentario" onclick="enviarComentario()" disabled>📤 Enviar</button></div></div>${estaBloqueada ? `<div class="comentario-aviso-bloqueo">💡 <b>Nota:</b> Mientras la actividad esté bloqueada, los archivos están deshabilitados.</div>` : ''}` : `<div class="permiso-aviso">${proyectoEstaArchivado ? '📦 El proyecto está archivado. Desarchívalo para poder comentar y subir archivos.' : '⏳ El proyecto aún no está disponible. No puedes comentar ni subir archivos hasta que se abra.'}</div>`}</div></div><div class="actividad-footer"><div class="actividad-footer-left"><button class="btn-modal secondary" onclick="cerrarDetalleActividad()">← Cerrar</button></div><div class="actividad-footer-right">${puedeBloquear ? `<button class="btn-modal warning" onclick="bloquearActividad(${a.id_actividad})">🔒 Bloquear actividad</button>` : ''}${puedeDesbloquear ? `<button class="btn-modal naranja" onclick="desbloquearActividad(${a.id_actividad})">🔓 Desbloquear actividad</button>` : ''}${puedeEliminar ? `<button class="btn-modal danger" onclick="eliminarActividad(${a.id_actividad})">🗑️ Eliminar actividad</button>` : ''}</div></div>`;
     document.getElementById('actividadContent').innerHTML = html;
     const ta = document.getElementById('nuevoComentario');
     if (ta) {
@@ -2864,7 +2225,6 @@ function renderDetalleActividad(data) {
 }
 
 function togglePrioridadMenu(e) { e.stopPropagation(); const menu = document.getElementById('prioridadMenu'); if (!menu) return; menu.classList.toggle('open'); }
-
 async function cambiarPrioridad(id, nuevaPrio, e) {
     e.stopPropagation();
     const menu = document.getElementById('prioridadMenu'); if (menu) menu.classList.remove('open');
@@ -2872,31 +2232,17 @@ async function cambiarPrioridad(id, nuevaPrio, e) {
         const res = await fetch('api/update_activity_priority.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: id, prioridad: nuevaPrio }) });
         const json = await res.json();
         if (json.error) { mostrarMensaje('error','❌ Error', json.error); return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, null, null);
         mostrarToast('Nivel de prioridad actualizado.', '✅');
-        setTimeout(() => location.reload(), 1200);
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1200);
     } catch (err) { mostrarMensaje('error','❌ Error', err.message); }
 }
-
 document.addEventListener('click', () => { const menuPrio = document.getElementById('prioridadMenu'); if (menuPrio) menuPrio.classList.remove('open'); const menuEst = document.getElementById('estadoMenu'); if (menuEst) menuEst.classList.remove('open'); });
-
 function cerrarDetalleActividad() { document.getElementById('modalDetalleActividad').classList.add('hidden'); ACTIVIDAD_ID_ACTUAL = null; }
 
-function inicialesJS(nombre) {
-    if (!nombre) return '?';
-    const partes = nombre.trim().split(/\s+/);
-    if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase();
-    return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
-}
-
-function formatearFecha(fecha) {
-    if (!fecha) return '—';
-    const d = new Date(fecha + 'T00:00:00');
-    const dia = String(d.getDate()).padStart(2, '0');
-    const mes = String(d.getMonth() + 1).padStart(2, '0');
-    const anio = d.getFullYear();
-    return `${dia}/${mes}/${anio}`;
-}
-
+/* ============================================================
+   BLOQUEAR / DESBLOQUEAR ACTIVIDAD (desde botón)
+   ============================================================ */
 function bloquearActividad(id) {
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes bloquear actividades ahora.'); return; }
     ID_BLOQUEAR = id;
@@ -2905,9 +2251,7 @@ function bloquearActividad(id) {
     document.getElementById('modalBloquear').classList.remove('hidden');
     setTimeout(() => document.getElementById('motivoBloqueo').focus(), 100);
 }
-
 function cerrarModalBloquear() { document.getElementById('modalBloquear').classList.add('hidden'); ID_BLOQUEAR = null; }
-
 async function confirmarBloqueo() {
     const motivo = document.getElementById('motivoBloqueo').value.trim();
     if (!motivo) { document.getElementById('errorMotivo').style.display = 'block'; return; }
@@ -2916,19 +2260,20 @@ async function confirmarBloqueo() {
         const res = await fetch('api/block_activity.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: ID_BLOQUEAR, motivo }) });
         const json = await res.json();
         if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '🔒 Bloquear'; }
-        else { cerrarModalBloquear(); cerrarDetalleActividad(); mostrarMensaje('ok','✅ Actividad bloqueada','La actividad fue movida a "Bloqueado".', () => location.reload()); }
+        else {
+            cerrarModalBloquear(); cerrarDetalleActividad();
+            const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, ID_BLOQUEAR, 'bloqueado');
+            if (!requirioConfirmacion) mostrarMensaje('ok','✅ Actividad bloqueada','La actividad fue movida a "Bloqueado".', () => location.reload());
+        }
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '🔒 Bloquear'; }
 }
-
 function desbloquearActividad(id) {
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes desbloquear actividades ahora.'); return; }
     ID_DESBLOQUEAR = id;
     document.getElementById('nuevaFechaDesbloqueo').value = '';
     document.getElementById('modalDesbloquear').classList.remove('hidden');
 }
-
 function cerrarModalDesbloquear() { document.getElementById('modalDesbloquear').classList.add('hidden'); ID_DESBLOQUEAR = null; }
-
 async function confirmarDesbloqueo() {
     const nuevaFecha = document.getElementById('nuevaFechaDesbloqueo').value;
     const btn = document.getElementById('btnConfirmarDesbloqueo'); btn.disabled = true; btn.textContent = '⏳ Desbloqueando...';
@@ -2936,89 +2281,47 @@ async function confirmarDesbloqueo() {
         const res = await fetch('api/unblock_activity.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: ID_DESBLOQUEAR, nueva_fecha: nuevaFecha || null }) });
         const json = await res.json();
         if (json.error) { mostrarMensaje('error','❌ Error', json.error); btn.disabled = false; btn.textContent = '🔓 Desbloquear'; }
-        else { cerrarModalDesbloquear(); cerrarDetalleActividad(); mostrarMensaje('ok','✅ Actividad desbloqueada','La actividad volvió a: ' + (json.estado_vuelve || 'su estado anterior'), () => location.reload()); }
+        else {
+            cerrarModalDesbloquear(); cerrarDetalleActividad();
+            const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, ID_DESBLOQUEAR, json.estado_vuelve);
+            if (!requirioConfirmacion) mostrarMensaje('ok','✅ Actividad desbloqueada','La actividad volvió a: ' + (json.estado_vuelve || 'su estado anterior'), () => location.reload());
+        }
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '🔓 Desbloquear'; }
 }
 
 /* ============================================================
-   PARCHE: BLOQUEAR PROYECTO con countdown 5s
+   BLOQUEAR / DESBLOQUEAR PROYECTO
    ============================================================ */
 function abrirModalBloquearProyecto() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede bloquear el proyecto.');
-        return;
-    }
-    if (!PROYECTO_OPERATIVO) {
-        mostrarMensaje('error','⏳','No puedes bloquear el proyecto ahora.');
-        return;
-    }
-
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede bloquear el proyecto.'); return; }
+    if (!PROYECTO_GESTIONABLE) { mostrarMensaje('error','⏳','No puedes bloquear un proyecto que ya está bloqueado o archivado.'); return; }
     const modal = document.getElementById('modalBloquearProyecto');
     const content = modal.querySelector('.modal-content');
-
-    if (!content.dataset.htmlOriginal) {
-        content.dataset.htmlOriginal = content.innerHTML;
-    }
-
-    content.innerHTML = `
-        <span class="close" onclick="cerrarModalBloquearProyecto()">×</span>
-        <h2 style="color:#E5074C;">🔒 Bloquear proyecto</h2>
-        <p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Esta acción bloqueará <b>todo el proyecto</b>.</p>
-        <div style="display:flex; flex-direction:column; align-items:center; gap:16px; padding:20px 0;">
-            <div style="font-size:40pt;">🔒</div>
-            <p style="color:#991b1b; font-weight:600; font-size:11pt; text-align:center; line-height:1.5; margin:0;">
-                Por seguridad, espera unos segundos antes de confirmar el bloqueo.
-            </p>
-            <button type="button" id="btnCountdownBloquearProyecto"
-                    style="width:100%; padding:13px 18px; border-radius:10px; border:none; font-family:inherit; font-size:11pt; font-weight:700; background:#e2e8f0; color:#94a3b8; cursor:not-allowed; transition:all .25s ease;"
-                    disabled>
-                Espera 5s...
-            </button>
-        </div>
-        <div style="display:flex; gap:10px; margin-top:8px;">
-            <button class="btn btn-outline" onclick="cerrarModalBloquearProyecto()" style="flex:1;">← Cancelar</button>
-        </div>
-    `;
-
+    if (!content.dataset.htmlOriginal) content.dataset.htmlOriginal = content.innerHTML;
+    content.innerHTML = `<span class="close" onclick="cerrarModalBloquearProyecto()">×</span><h2 style="color:#E5074C;">🔒 Bloquear proyecto</h2><p style="color:var(--rtp-gris); font-size:10.5pt; margin-bottom:16px;">Esta acción bloqueará <b>todo el proyecto</b>.</p><div style="display:flex; flex-direction:column; align-items:center; gap:16px; padding:20px 0;"><div style="font-size:40pt;">🔒</div><p style="color:#991b1b; font-weight:600; font-size:11pt; text-align:center; line-height:1.5; margin:0;">Por seguridad, espera unos segundos antes de confirmar el bloqueo.</p><button type="button" id="btnCountdownBloquearProyecto" style="width:100%; padding:13px 18px; border-radius:10px; border:none; font-family:inherit; font-size:11pt; font-weight:700; background:#e2e8f0; color:#94a3b8; cursor:not-allowed; transition:all .25s ease;" disabled>Espera 5s...</button></div><div style="display:flex; gap:10px; margin-top:8px;"><button class="btn btn-outline" onclick="cerrarModalBloquearProyecto()" style="flex:1;">← Cancelar</button></div>`;
     modal.classList.remove('hidden');
-
     let segundos = 5;
     const btnCd = document.getElementById('btnCountdownBloquearProyecto');
-    if (window._countdownBloqueoProyInterval) {
-        clearInterval(window._countdownBloqueoProyInterval);
-        window._countdownBloqueoProyInterval = null;
-    }
+    if (window._countdownBloqueoProyInterval) { clearInterval(window._countdownBloqueoProyInterval); window._countdownBloqueoProyInterval = null; }
     window._countdownBloqueoProyInterval = setInterval(() => {
         segundos--;
-        if (segundos > 0) {
-            btnCd.textContent = `Espera ${segundos}s...`;
-        } else {
-            clearInterval(window._countdownBloqueoProyInterval);
-            window._countdownBloqueoProyInterval = null;
+        if (segundos > 0) { btnCd.textContent = `Espera ${segundos}s...`; }
+        else {
+            clearInterval(window._countdownBloqueoProyInterval); window._countdownBloqueoProyInterval = null;
             content.innerHTML = content.dataset.htmlOriginal;
             document.getElementById('motivoBloqueoProyecto').value = '';
             document.getElementById('errorMotivoProyecto').style.display = 'none';
-            setTimeout(() => {
-                const ta = document.getElementById('motivoBloqueoProyecto');
-                if (ta) ta.focus();
-            }, 100);
+            setTimeout(() => { const ta = document.getElementById('motivoBloqueoProyecto'); if (ta) ta.focus(); }, 100);
         }
     }, 1000);
 }
-
 function cerrarModalBloquearProyecto() {
-    if (window._countdownBloqueoProyInterval) {
-        clearInterval(window._countdownBloqueoProyInterval);
-        window._countdownBloqueoProyInterval = null;
-    }
+    if (window._countdownBloqueoProyInterval) { clearInterval(window._countdownBloqueoProyInterval); window._countdownBloqueoProyInterval = null; }
     const modal = document.getElementById('modalBloquearProyecto');
     const content = modal.querySelector('.modal-content');
-    if (content && content.dataset.htmlOriginal && !content.querySelector('#motivoBloqueoProyecto')) {
-        content.innerHTML = content.dataset.htmlOriginal;
-    }
+    if (content && content.dataset.htmlOriginal && !content.querySelector('#motivoBloqueoProyecto')) content.innerHTML = content.dataset.htmlOriginal;
     modal.classList.add('hidden');
 }
-
 async function confirmarBloqueoProyecto() {
     const motivo = document.getElementById('motivoBloqueoProyecto').value.trim();
     if (!motivo) { document.getElementById('errorMotivoProyecto').style.display = 'block'; return; }
@@ -3030,10 +2333,8 @@ async function confirmarBloqueoProyecto() {
         else { cerrarModalBloquearProyecto(); mostrarMensaje('ok','✅ Proyecto bloqueado','El proyecto fue bloqueado.', () => location.reload()); }
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '🔒 Bloquear proyecto'; }
 }
-
 function abrirModalDesbloquearProyecto() { document.getElementById('nuevaFechaDesbloqueoProyecto').value = '<?= h($proyecto['fecha_fin'] ?? '') ?>'; document.getElementById('modalDesbloquearProyecto').classList.remove('hidden'); }
 function cerrarModalDesbloquearProyecto() { document.getElementById('modalDesbloquearProyecto').classList.add('hidden'); }
-
 async function confirmarDesbloqueoProyecto() {
     const nuevaFecha = document.getElementById('nuevaFechaDesbloqueoProyecto').value;
     const fechaOriginal = '<?= h($proyecto['fecha_fin'] ?? '') ?>';
@@ -3047,15 +2348,16 @@ async function confirmarDesbloqueoProyecto() {
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); btn.disabled = false; btn.textContent = '🔓 Desbloquear proyecto'; }
 }
 
+/* ============================================================
+   HISTORIAL
+   ============================================================ */
 function abrirModalHistorial() {
     document.getElementById('modalHistorial').classList.remove('hidden');
     document.querySelectorAll('.historial-tab').forEach(t => t.classList.remove('activo'));
     document.querySelector('.historial-tab[data-filtro="todos"]').classList.add('activo');
     cargarHistorial('todos');
 }
-
 function cerrarModalHistorial() { document.getElementById('modalHistorial').classList.add('hidden'); }
-
 async function cargarHistorial(filtro = 'todos', tabEl = null) {
     const lista = document.getElementById('historialList');
     lista.innerHTML = '<div class="historial-loading">Cargando historial...</div>';
@@ -3087,25 +2389,19 @@ async function cargarHistorial(filtro = 'todos', tabEl = null) {
         }).join('');
     } catch (e) { lista.innerHTML = `<div class="historial-empty">❌ Error: ${escapeHtml(e.message)}</div>`; }
 }
-
 function actualizarBadge(id, valor) { const el = document.getElementById(id); if (el) el.textContent = valor; }
 
+/* ============================================================
+   RESPONSABLES
+   ============================================================ */
 let RESPONSABLE_ID_ACTIVIDAD = null;
 let RESPONSABLE_SELECCIONADO = null;
 
 function abrirModalAgregarResponsable(idActividad) {
-    // ✅ GUARDA: solo admin puede agregar responsables
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
-        return;
-    }
-    if (!PROYECTO_OPERATIVO) {
-        mostrarMensaje('error', '⏳', 'No puedes agregar responsables ahora.');
-        return;
-    }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.'); return; }
+    if (!PROYECTO_OPERATIVO) { mostrarMensaje('error', '⏳', 'No puedes agregar responsables ahora.'); return; }
     RESPONSABLE_ID_ACTIVIDAD = idActividad;
     RESPONSABLE_SELECCIONADO = null;
-
     document.getElementById('respRolWrap').style.display = 'none';
     document.getElementById('respRolActividad').value = '';
     document.getElementById('btnAgregarResponsable').disabled = true;
@@ -3116,76 +2412,34 @@ function abrirModalAgregarResponsable(idActividad) {
     document.getElementById('respStatus').className = 'send-status';
     document.getElementById('respStatus').textContent = '';
     document.getElementById('btnEnviarInvitacionResponsable').disabled = true;
-
     renderMiembrosResponsable();
-
     document.getElementById('modalAgregarResponsable').classList.remove('hidden');
 }
-
-function cerrarModalAgregarResponsable() {
-    document.getElementById('modalAgregarResponsable').classList.add('hidden');
-    RESPONSABLE_ID_ACTIVIDAD = null;
-    RESPONSABLE_SELECCIONADO = null;
-}
-
+function cerrarModalAgregarResponsable() { document.getElementById('modalAgregarResponsable').classList.add('hidden'); RESPONSABLE_ID_ACTIVIDAD = null; RESPONSABLE_SELECCIONADO = null; }
 function renderMiembrosResponsable() {
     const cont = document.getElementById('respMiembrosLista');
     const miembros = Array.isArray(MIEMBROS_PROYECTO) ? MIEMBROS_PROYECTO : [];
-
-    if (!miembros.length) {
-        cont.innerHTML = '<div style="text-align:center; color:#94a3b8; font-style:italic; padding:20px;">No hay miembros en este proyecto.</div>';
-        return;
-    }
-
+    if (!miembros.length) { cont.innerHTML = '<div style="text-align:center; color:#94a3b8; font-style:italic; padding:20px;">No hay miembros en este proyecto.</div>'; return; }
     cont.innerHTML = '';
     miembros.forEach(m => {
         const ini = inicialesJS(m.nombre_completo);
         const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'miembro-resp-item';
-        btn.dataset.id = m.id_usuario;
-        btn.style.cssText = [
-            'display:flex','align-items:center','gap:12px','width:100%',
-            'padding:10px 14px','background:#f8fafc','color:var(--rtp-negro)',
-            'border:2px solid #e2e8f0','border-radius:10px','text-align:left',
-            'cursor:pointer','transition:all .15s','font-family:inherit','font-weight:600'
-        ].join(';');
-
-        btn.innerHTML = `
-            <span style="width:34px; height:34px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:10pt; flex-shrink:0;">${ini}</span>
-            <span style="flex:1; min-width:0;">
-                <span style="display:block; font-size:10.5pt;">${escapeHtml(m.nombre_completo)}</span>
-                <span style="display:block; font-size:9pt; color:#94a3b8; font-weight:400;">${escapeHtml(m.correo || '')}</span>
-            </span>
-            <span class="resp-check" style="font-size:14pt; color:var(--rtp-verde); opacity:0; transition:opacity .15s;">✓</span>
-        `;
-
+        btn.type = 'button'; btn.className = 'miembro-resp-item'; btn.dataset.id = m.id_usuario;
+        btn.style.cssText = ['display:flex','align-items:center','gap:12px','width:100%','padding:10px 14px','background:#f8fafc','color:var(--rtp-negro)','border:2px solid #e2e8f0','border-radius:10px','text-align:left','cursor:pointer','transition:all .15s','font-family:inherit','font-weight:600'].join(';');
+        btn.innerHTML = `<span style="width:34px; height:34px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:10pt; flex-shrink:0;">${ini}</span><span style="flex:1; min-width:0;"><span style="display:block; font-size:10.5pt;">${escapeHtml(m.nombre_completo)}</span><span style="display:block; font-size:9pt; color:#94a3b8; font-weight:400;">${escapeHtml(m.correo || '')}</span></span><span class="resp-check" style="font-size:14pt; color:var(--rtp-verde); opacity:0; transition:opacity .15s;">✓</span>`;
         btn.onclick = () => seleccionarMiembroResponsable(m, btn);
         cont.appendChild(btn);
     });
 }
-
 function seleccionarMiembroResponsable(miembro, btnEl) {
     RESPONSABLE_SELECCIONADO = miembro;
-
-    document.querySelectorAll('.miembro-resp-item').forEach(el => {
-        el.style.borderColor = '#e2e8f0';
-        el.style.background = '#f8fafc';
-        const chk = el.querySelector('.resp-check');
-        if (chk) chk.style.opacity = '0';
-    });
-
-    btnEl.style.borderColor = 'var(--rtp-verde)';
-    btnEl.style.background = '#ecf9d9';
-    const chk = btnEl.querySelector('.resp-check');
-    if (chk) chk.style.opacity = '1';
-
+    document.querySelectorAll('.miembro-resp-item').forEach(el => { el.style.borderColor = '#e2e8f0'; el.style.background = '#f8fafc'; const chk = el.querySelector('.resp-check'); if (chk) chk.style.opacity = '0'; });
+    btnEl.style.borderColor = 'var(--rtp-verde)'; btnEl.style.background = '#ecf9d9';
+    const chk = btnEl.querySelector('.resp-check'); if (chk) chk.style.opacity = '1';
     document.getElementById('respRolWrap').style.display = 'block';
     document.getElementById('respRolActividad').value = '';
-
     validarFormResponsable();
 }
-
 function validarFormResponsable() {
     const rol = document.getElementById('respRolActividad').value;
     const ok = !!RESPONSABLE_SELECCIONADO && !!rol;
@@ -3193,136 +2447,67 @@ function validarFormResponsable() {
     document.getElementById('btnAgregarResponsable').style.opacity = ok ? '1' : '0.5';
     document.getElementById('btnAgregarResponsable').style.cursor = ok ? 'pointer' : 'not-allowed';
 }
-
 async function agregarResponsable() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
-        return;
-    }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.'); return; }
     const rol = document.getElementById('respRolActividad').value;
     if (!RESPONSABLE_SELECCIONADO || !rol || !RESPONSABLE_ID_ACTIVIDAD) return;
-
-    const btn = document.getElementById('btnAgregarResponsable');
-    btn.disabled = true;
-    btn.textContent = '⏳ Asignando...';
-
+    const btn = document.getElementById('btnAgregarResponsable'); btn.disabled = true; btn.textContent = '⏳ Asignando...';
     try {
-        const res = await fetch('api/assign_responsable_by_id.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                id_actividad: RESPONSABLE_ID_ACTIVIDAD,
-                id_proyecto: PROYECTO_ID,
-                id_usuario: RESPONSABLE_SELECCIONADO.id_usuario,
-                rol: rol
-            })
-        });
+        const res = await fetch('api/assign_responsable_by_id.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: RESPONSABLE_ID_ACTIVIDAD, id_proyecto: PROYECTO_ID, id_usuario: RESPONSABLE_SELECCIONADO.id_usuario, rol }) });
         const json = await res.json();
-        if (json.error) {
-            mostrarMensaje('error', '❌ Error', json.error);
-            btn.disabled = false;
-            btn.textContent = '✓ Asignar actividad';
-            return;
-        }
-        const nombre = RESPONSABLE_SELECCIONADO.nombre_completo;
-        const idGuardado = RESPONSABLE_ID_ACTIVIDAD;
+        if (json.error) { mostrarMensaje('error', '❌ Error', json.error); btn.disabled = false; btn.textContent = '✓ Asignar actividad'; return; }
+        const nombre = RESPONSABLE_SELECCIONADO.nombre_completo; const idGuardado = RESPONSABLE_ID_ACTIVIDAD;
         cerrarModalAgregarResponsable();
         mostrarToast('✅ ' + nombre + ' asignado como ' + rol + ' en la actividad.', '✅');
         setTimeout(() => abrirDetalleActividad(idGuardado), 800);
-    } catch (e) {
-        mostrarMensaje('error', '❌ Error', e.message);
-        btn.disabled = false;
-        btn.textContent = '✓ Asignar actividad';
-    }
+    } catch (e) { mostrarMensaje('error', '❌ Error', e.message); btn.disabled = false; btn.textContent = '✓ Asignar actividad'; }
 }
-
 function toggleInvitarCorreo() {
-    const wrap = document.getElementById('invitarCorreoWrap');
-    const btn = document.getElementById('btnToggleInvitarCorreo');
+    const wrap = document.getElementById('invitarCorreoWrap'); const btn = document.getElementById('btnToggleInvitarCorreo');
     const visible = wrap.style.display === 'block';
     wrap.style.display = visible ? 'none' : 'block';
     btn.textContent = visible ? '✉️ Invitar por correo' : '✕ Ocultar invitación por correo';
     if (!visible) setTimeout(() => document.getElementById('respEmail').focus(), 100);
 }
-
 function validarFormInviteResponsable() {
-    const email = document.getElementById('respEmail').value.trim();
-    const rol = document.getElementById('respRol').value;
+    const email = document.getElementById('respEmail').value.trim(); const rol = document.getElementById('respRol').value;
     const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !!rol;
     document.getElementById('btnEnviarInvitacionResponsable').disabled = !ok;
 }
-
 async function enviarInvitacionResponsable() {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede invitar responsables.');
-        return;
-    }
-    const email = document.getElementById('respEmail').value.trim();
-    const rol = document.getElementById('respRol').value;
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede invitar responsables.'); return; }
+    const email = document.getElementById('respEmail').value.trim(); const rol = document.getElementById('respRol').value;
     if (!email || !rol || !RESPONSABLE_ID_ACTIVIDAD) return;
-
-    const btn = document.getElementById('btnEnviarInvitacionResponsable');
-    const status = document.getElementById('respStatus');
-    btn.disabled = true;
-    btn.textContent = '⏳ Enviando...';
-    status.className = 'send-status';
-    status.textContent = '';
-
+    const btn = document.getElementById('btnEnviarInvitacionResponsable'); const status = document.getElementById('respStatus');
+    btn.disabled = true; btn.textContent = '⏳ Enviando...'; status.className = 'send-status'; status.textContent = '';
     try {
-        const res = await fetch('api/assign_responsable.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                id_actividad: RESPONSABLE_ID_ACTIVIDAD,
-                id_proyecto: PROYECTO_ID,
-                correo: email,
-                rol: rol
-            })
-        });
+        const res = await fetch('api/assign_responsable.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: RESPONSABLE_ID_ACTIVIDAD, id_proyecto: PROYECTO_ID, correo: email, rol }) });
         const json = await res.json();
-        if (json.error) {
-            status.className = 'send-status error';
-            status.textContent = '❌ ' + json.error;
-        } else {
-            status.className = 'send-status ok';
-            status.textContent = '✅ ' + (json.mensaje || 'Invitación enviada a ' + email);
-            document.getElementById('respEmail').value = '';
-            document.getElementById('respRol').value = '';
-            validarFormInviteResponsable();
-        }
-    } catch (e) {
-        status.className = 'send-status error';
-        status.textContent = '❌ Error: ' + e.message;
-    }
-    btn.disabled = false;
-    btn.textContent = '✉️ Enviar invitación';
+        if (json.error) { status.className = 'send-status error'; status.textContent = '❌ ' + json.error; }
+        else { status.className = 'send-status ok'; status.textContent = '✅ ' + (json.mensaje || 'Invitación enviada a ' + email); document.getElementById('respEmail').value = ''; document.getElementById('respRol').value = ''; validarFormInviteResponsable(); }
+    } catch (e) { status.className = 'send-status error'; status.textContent = '❌ Error: ' + e.message; }
+    btn.disabled = false; btn.textContent = '✉️ Enviar invitación';
 }
 
+/* ============================================================
+   AÑADIR RESPONSABLE DESDE TARJETA
+   ============================================================ */
 function abrirModalAñadirResponsableTarjeta(idActividad, miembrosJson) {
-    // ✅ GUARDA: solo admin puede agregar responsables
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
-        return;
-    }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.'); return; }
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes agregar responsables ahora.'); return; }
     ACTIVIDAD_ID_TARJETA_RESP = idActividad;
     let miembros = [];
     try { miembros = JSON.parse(miembrosJson); } catch (e) { console.error(e); }
     const contenedor = document.getElementById('listaMiembrosTarjeta');
     contenedor.innerHTML = '';
-    if (!miembros || miembros.length === 0) {
-        contenedor.innerHTML = '<div style="text-align:center; color:#94a3b8; font-style:italic; padding:20px;">No hay miembros en este proyecto.</div>';
-    } else {
+    if (!miembros || miembros.length === 0) { contenedor.innerHTML = '<div style="text-align:center; color:#94a3b8; font-style:italic; padding:20px;">No hay miembros en este proyecto.</div>'; }
+    else {
         miembros.forEach(m => {
             const ini = inicialesJS(m.nombre_completo);
             const btn = document.createElement('button');
             btn.className = 'btn';
             btn.style.cssText = 'display:flex; align-items:center; gap:12px; width:100%; padding:10px 14px; background:#f8fafc; color:var(--rtp-negro); border:2px solid #e2e8f0; border-radius:10px; text-align:left; cursor:pointer; transition:all .15s; font-family:inherit; font-weight:600;';
-            btn.innerHTML = `
-                <span style="width:32px; height:32px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:10pt; flex-shrink:0;">${ini}</span>
-                <span style="flex:1; min-width:0; font-size:10.5pt;">${escapeHtml(m.nombre_completo)}</span>
-                <span style="font-size:14pt; color:var(--rtp-verde);">＋</span>
-            `;
+            btn.innerHTML = `<span style="width:32px; height:32px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:10pt; flex-shrink:0;">${ini}</span><span style="flex:1; min-width:0; font-size:10.5pt;">${escapeHtml(m.nombre_completo)}</span><span style="font-size:14pt; color:var(--rtp-verde);">＋</span>`;
             btn.onmouseenter = () => { btn.style.borderColor = 'var(--rtp-verde)'; btn.style.background = '#ecf9d9'; };
             btn.onmouseleave = () => { btn.style.borderColor = '#e2e8f0'; btn.style.background = '#f8fafc'; };
             btn.onclick = () => guardarResponsableDesdeTarjeta(idActividad, m.id_usuario, m.nombre_completo);
@@ -3331,14 +2516,9 @@ function abrirModalAñadirResponsableTarjeta(idActividad, miembrosJson) {
     }
     document.getElementById('modalAñadirResponsableTarjeta').classList.remove('hidden');
 }
-
 function cerrarModalAñadirResponsableTarjeta() { document.getElementById('modalAñadirResponsableTarjeta').classList.add('hidden'); ACTIVIDAD_ID_TARJETA_RESP = null; }
-
 async function guardarResponsableDesdeTarjeta(idActividad, idUsuario, nombreCompleto) {
-    if (USER_ROL !== 'administrador') {
-        mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.');
-        return;
-    }
+    if (USER_ROL !== 'administrador') { mostrarMensaje('error', '⛔ Sin permiso', 'Solo el administrador puede agregar responsables.'); return; }
     const contenedor = document.getElementById('listaMiembrosTarjeta');
     contenedor.innerHTML = '<div style="text-align:center; color:#94a3b8; padding:20px;">Guardando...</div>';
     try {
@@ -3349,42 +2529,28 @@ async function guardarResponsableDesdeTarjeta(idActividad, idUsuario, nombreComp
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); cerrarModalAñadirResponsableTarjeta(); }
 }
 
+/* ============================================================
+   EQUIPO ACTIVIDAD
+   ============================================================ */
 function abrirModalEquipoActividad(idActividad, titulo) {
-    const lista = window.EQUIPOS_ACTIVIDADES && window.EQUIPOS_ACTIVIDADES[idActividad]
-        ? window.EQUIPOS_ACTIVIDADES[idActividad]
-        : [];
-
+    const lista = window.EQUIPOS_ACTIVIDADES && window.EQUIPOS_ACTIVIDADES[idActividad] ? window.EQUIPOS_ACTIVIDADES[idActividad] : [];
     document.getElementById('equipoActSubtitulo').textContent = titulo || 'Actividad';
     const cont = document.getElementById('equipoActLista');
-
-    if (!lista || lista.length === 0) {
-        cont.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8; font-style:italic;">No hay responsables.</div>';
-    } else {
+    if (!lista || lista.length === 0) { cont.innerHTML = '<div style="text-align:center; padding:20px; color:#94a3b8; font-style:italic;">No hay responsables.</div>'; }
+    else {
         cont.innerHTML = lista.map(r => {
             const ini = inicialesJS(r.nombre_completo);
-            return `
-                <div class="equipo-item" style="display:flex; align-items:center; gap:12px; padding:12px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; cursor:pointer; transition:all .15s;"
-                     onclick="event.stopPropagation(); cerrarModalEquipoActividad(); abrirResumenUsuario(${r.id_usuario}, ${PROYECTO_ID})"
-                     onmouseenter="this.style.background='#fff'; this.style.borderColor='var(--rtp-verde)'; this.style.boxShadow='0 4px 12px rgba(120,190,32,.15)';"
-                     onmouseleave="this.style.background='#f8fafc'; this.style.borderColor='#e2e8f0'; this.style.boxShadow='none';">
-                    <div style="width:36px; height:36px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:11pt; flex-shrink:0;">${ini}</div>
-                    <div style="flex:1; min-width:0;">
-                        <div style="font-weight:700; color:var(--rtp-negro); font-size:11pt; line-height:1.3;">${escapeHtml(r.nombre_completo)}</div>
-                    </div>
-                </div>
-            `;
+            return `<div class="equipo-item" style="display:flex; align-items:center; gap:12px; padding:12px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; cursor:pointer; transition:all .15s;" onclick="event.stopPropagation(); cerrarModalEquipoActividad(); abrirResumenUsuario(${r.id_usuario}, ${PROYECTO_ID})" onmouseenter="this.style.background='#fff'; this.style.borderColor='var(--rtp-verde)'; this.style.boxShadow='0 4px 12px rgba(120,190,32,.15)';" onmouseleave="this.style.background='#f8fafc'; this.style.borderColor='#e2e8f0'; this.style.boxShadow='none';"><div style="width:36px; height:36px; border-radius:50%; background:var(--rtp-verde); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:11pt; flex-shrink:0;">${ini}</div><div style="flex:1; min-width:0;"><div style="font-weight:700; color:var(--rtp-negro); font-size:11pt; line-height:1.3;">${escapeHtml(r.nombre_completo)}</div></div></div>`;
         }).join('');
     }
-
     document.getElementById('modalEquipoActividad').classList.remove('hidden');
 }
+function cerrarModalEquipoActividad() { document.getElementById('modalEquipoActividad').classList.add('hidden'); }
 
-function cerrarModalEquipoActividad() {
-    document.getElementById('modalEquipoActividad').classList.add('hidden');
-}
-
+/* ============================================================
+   RESUMEN USUARIO
+   ============================================================ */
 let RESUMEN_USUARIO_CACHE = null;
-
 async function abrirResumenUsuario(idUsuario, idProyecto) {
     RESUMEN_USUARIO_CACHE = { idUsuario, idProyecto };
     const modal = document.getElementById('modalResumenUsuario');
@@ -3398,133 +2564,45 @@ async function abrirResumenUsuario(idUsuario, idProyecto) {
         renderResumenUsuario(data);
     } catch (e) { body.innerHTML = `<div style="padding:40px; text-align:center; color:#E5074C;">❌ Error: ${escapeHtml(e.message)}</div>`; }
 }
-
 function cerrarResumenUsuario() { document.getElementById('modalResumenUsuario').classList.add('hidden'); RESUMEN_USUARIO_CACHE = null; }
 
 function renderResumenUsuario(data) {
-    const u = data.usuario;
-    const r = data.resumen;
-    const acts = data.actividades || [];
+    const u = data.usuario; const r = data.resumen; const acts = data.actividades || [];
     const rolMiembro = data.rol_miembro;
     const ini = inicialesJS(u.nombre_completo);
     const colorAvance = r.avance_usuario_pct >= 100 ? '#027a35' : r.avance_usuario_pct >= 60 ? '#266cb4' : r.avance_usuario_pct >= 30 ? '#F08217' : '#94a3b8';
-    const radius = 42;
-    const circ = 2 * Math.PI * radius;
-    const dash = (r.avance_usuario_pct / 100) * circ;
-    const resto = circ - dash;
-    let rolHtml = rolMiembro ? `<span class="resumen-rol-badge">${escapeHtml(rolMiembro)}</span>` : '';
-
+    const radius = 42; const circ = 2 * Math.PI * radius;
+    const dash = (r.avance_usuario_pct / 100) * circ; const resto = circ - dash;
+    const rolHtml = rolMiembro ? `<span class="resumen-rol-badge">${escapeHtml(rolMiembro)}</span>` : '';
     const hoy = new Date(); hoy.setHours(0,0,0,0);
     const enDosSemanas = new Date(hoy); enDosSemanas.setDate(enDosSemanas.getDate() + 14);
     const alertas = [];
-
     acts.forEach(a => {
-        if (a.estado === 'bloqueado') {
-            alertas.push({ tipo: 'bloqueo', titulo: a.titulo, msg: 'Actividad bloqueada' });
-        } else if (a.fecha_limite && a.estado !== 'completada') {
+        if (a.estado === 'bloqueado') alertas.push({ tipo: 'bloqueo', titulo: a.titulo, msg: 'Actividad bloqueada' });
+        else if (a.fecha_limite && a.estado !== 'completada') {
             const fechaLim = new Date(a.fecha_limite + 'T00:00:00');
-            if (fechaLim < hoy) {
-                alertas.push({ tipo: 'vencida', titulo: a.titulo, msg: 'Fecha límite vencida el ' + formatearFecha(a.fecha_limite) });
-            } else if (fechaLim <= enDosSemanas) {
-                alertas.push({ tipo: 'proxima', titulo: a.titulo, msg: 'Vence pronto (el ' + formatearFecha(a.fecha_limite) + ')' });
-            }
+            if (fechaLim < hoy) alertas.push({ tipo: 'vencida', titulo: a.titulo, msg: 'Fecha límite vencida el ' + formatearFecha(a.fecha_limite) });
+            else if (fechaLim <= enDosSemanas) alertas.push({ tipo: 'proxima', titulo: a.titulo, msg: 'Vence pronto (el ' + formatearFecha(a.fecha_limite) + ')' });
         }
     });
-
     let alertasHtml = '';
     if (alertas.length > 0) {
-        alertasHtml = alertas.map(al => `
-            <div class="resumen-alerta-item ${al.tipo}">
-                <div style="font-size:14pt;">${al.tipo === 'bloqueo' ? '🔒' : (al.tipo === 'vencida' ? '⚠️' : '⏳')}</div>
-                <div class="resumen-alerta-txt">${escapeHtml(al.titulo)}<span>${al.msg}</span></div>
-            </div>
-        `).join('');
-    } else {
-        alertasHtml = `<div class="resumen-alertas-vacio">🌟 ¡Todo al día! No hay actividades en riesgo ni bloqueadas.</div>`;
-    }
-
+        alertasHtml = alertas.map(al => `<div class="resumen-alerta-item ${al.tipo}"><div style="font-size:14pt;">${al.tipo === 'bloqueo' ? '🔒' : (al.tipo === 'vencida' ? '⚠️' : '⏳')}</div><div class="resumen-alerta-txt">${escapeHtml(al.titulo)}<span>${al.msg}</span></div></div>`).join('');
+    } else alertasHtml = `<div class="resumen-alertas-vacio">🌟 ¡Todo al día! No hay actividades en riesgo ni bloqueadas.</div>`;
     window._resumenActsData = acts;
-
-    const html = `
-        <div class="resumen-hero">
-            <div class="resumen-hero-inner">
-                <div class="resumen-user-avatar-big">${ini}</div>
-                <div class="resumen-user-meta">
-                    <div class="resumen-user-name-big">${escapeHtml(u.nombre_completo)} ${rolHtml}</div>
-                    <div class="resumen-user-email-big">${escapeHtml(u.correo)}</div>
-                </div>
-            </div>
-        </div>
-        <div class="resumen-body">
-            <div class="resumen-dashboard">
-                <div class="resumen-progress-card">
-                    <div class="resumen-progress-ring-big">
-                        <svg viewBox="0 0 100 100">
-                            <circle cx="50" cy="50" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="8"/>
-                            <circle cx="50" cy="50" r="${radius}" fill="none" stroke="${colorAvance}" stroke-width="8" stroke-dasharray="${dash} ${resto}" stroke-dashoffset="0" stroke-linecap="round"/>
-                        </svg>
-                        <span class="resumen-progress-text-big" style="color:${colorAvance};">${r.avance_usuario_pct}%</span>
-                    </div>
-                    <div class="resumen-progress-label">Avance del usuario</div>
-                </div>
-                <div class="resumen-stats-grid" id="resumenFiltros">
-                    <div class="resumen-stat-card" onclick="filtrarResumen('completada', this)" style="border-left-color:#027a35;"><span class="resumen-stat-num" style="color:#027a35;">${r.completadas}</span><span class="resumen-stat-lbl">Completadas</span></div>
-                    <div class="resumen-stat-card" onclick="filtrarResumen('en_curso', this)" style="border-left-color:#266cb4;"><span class="resumen-stat-num" style="color:#266cb4;">${r.en_curso}</span><span class="resumen-stat-lbl">En curso</span></div>
-                    <div class="resumen-stat-card" onclick="filtrarResumen('en_revision', this)" style="border-left-color:#FDC60A;"><span class="resumen-stat-num" style="color:#FDC60A;">${r.en_revision}</span><span class="resumen-stat-lbl">En revisión</span></div>
-                    <div class="resumen-stat-card" onclick="filtrarResumen('por_hacer', this)" style="border-left-color:#94a3b8;"><span class="resumen-stat-num" style="color:#94a3b8;">${r.por_hacer}</span><span class="resumen-stat-lbl">Por hacer</span></div>
-                    <div class="resumen-stat-card" onclick="filtrarResumen('programado', this)" style="border-left-color:#F08217;"><span class="resumen-stat-num" style="color:#F08217;">${r.programadas}</span><span class="resumen-stat-lbl">Programadas</span></div>
-                    <div class="resumen-stat-card" onclick="filtrarResumen('bloqueado', this)" style="border-left-color:#E5074C;"><span class="resumen-stat-num" style="color:#E5074C;">${r.bloqueadas}</span><span class="resumen-stat-lbl">Bloqueadas</span></div>
-                </div>
-            </div>
-
-            <div class="resumen-alertas-section">
-                <div class="resumen-alertas-title">🚨 Atención requerida</div>
-                ${alertasHtml}
-            </div>
-
-            <div class="resumen-actividades-section">
-                <div class="resumen-actividades-header">
-                    <h3 id="resumenListaTitulo">📋 Todas las actividades</h3>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <span class="resumen-actividades-count" id="resumenListaCount">${acts.length} en total</span>
-                        <button class="btn-ver-todas" id="btnVerTodas" style="display:none;" onclick="filtrarResumen('todas', null)">Ver todas</button>
-                    </div>
-                </div>
-                <div class="resumen-acts-list" id="resumenActsList">
-                    ${generarListaActs(acts)}
-                </div>
-            </div>
-        </div>
-        <div class="resumen-footer">
-            <button class="btn btn-outline" onclick="cerrarResumenUsuario()" style="width:100%; padding:12px; font-weight:700; border-radius:8px; border:1px solid #e2e8f0; background:#fff; cursor:pointer; color:#475569; font-family:inherit;">← Cerrar resumen</button>
-        </div>
-    `;
+    const html = `<div class="resumen-hero"><div class="resumen-hero-inner"><div class="resumen-user-avatar-big">${ini}</div><div class="resumen-user-meta"><div class="resumen-user-name-big">${escapeHtml(u.nombre_completo)} ${rolHtml}</div><div class="resumen-user-email-big">${escapeHtml(u.correo)}</div></div></div></div><div class="resumen-body"><div class="resumen-dashboard"><div class="resumen-progress-card"><div class="resumen-progress-ring-big"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="8"/><circle cx="50" cy="50" r="${radius}" fill="none" stroke="${colorAvance}" stroke-width="8" stroke-dasharray="${dash} ${resto}" stroke-dashoffset="0" stroke-linecap="round"/></svg><span class="resumen-progress-text-big" style="color:${colorAvance};">${r.avance_usuario_pct}%</span></div><div class="resumen-progress-label">Avance del usuario</div></div><div class="resumen-stats-grid" id="resumenFiltros"><div class="resumen-stat-card" onclick="filtrarResumen('completada', this)" style="border-left-color:#027a35;"><span class="resumen-stat-num" style="color:#027a35;">${r.completadas}</span><span class="resumen-stat-lbl">Completadas</span></div><div class="resumen-stat-card" onclick="filtrarResumen('en_curso', this)" style="border-left-color:#266cb4;"><span class="resumen-stat-num" style="color:#266cb4;">${r.en_curso}</span><span class="resumen-stat-lbl">En curso</span></div><div class="resumen-stat-card" onclick="filtrarResumen('en_revision', this)" style="border-left-color:#FDC60A;"><span class="resumen-stat-num" style="color:#FDC60A;">${r.en_revision}</span><span class="resumen-stat-lbl">En revisión</span></div><div class="resumen-stat-card" onclick="filtrarResumen('por_hacer', this)" style="border-left-color:#94a3b8;"><span class="resumen-stat-num" style="color:#94a3b8;">${r.por_hacer}</span><span class="resumen-stat-lbl">Por hacer</span></div><div class="resumen-stat-card" onclick="filtrarResumen('programado', this)" style="border-left-color:#F08217;"><span class="resumen-stat-num" style="color:#F08217;">${r.programadas}</span><span class="resumen-stat-lbl">Programadas</span></div><div class="resumen-stat-card" onclick="filtrarResumen('bloqueado', this)" style="border-left-color:#E5074C;"><span class="resumen-stat-num" style="color:#E5074C;">${r.bloqueadas}</span><span class="resumen-stat-lbl">Bloqueadas</span></div></div></div><div class="resumen-alertas-section"><div class="resumen-alertas-title">🚨 Atención requerida</div>${alertasHtml}</div><div class="resumen-actividades-section"><div class="resumen-actividades-header"><h3 id="resumenListaTitulo">📋 Todas las actividades</h3><div style="display:flex; align-items:center; gap:8px;"><span class="resumen-actividades-count" id="resumenListaCount">${acts.length} en total</span><button class="btn-ver-todas" id="btnVerTodas" style="display:none;" onclick="filtrarResumen('todas', null)">Ver todas</button></div></div><div class="resumen-acts-list" id="resumenActsList">${generarListaActs(acts)}</div></div></div><div class="resumen-footer"><button class="btn btn-outline" onclick="cerrarResumenUsuario()" style="width:100%; padding:12px; font-weight:700; border-radius:8px; border:1px solid #e2e8f0; background:#fff; cursor:pointer; color:#475569; font-family:inherit;">← Cerrar resumen</button></div>`;
     document.getElementById('resumenUsuarioBody').innerHTML = html;
 }
 
 function generarListaActs(listaActs) {
-    if (!listaActs || listaActs.length === 0) {
-        return `<div class="resumen-empty-acts"><span class="icon">📭</span>No hay actividades en este estado.</div>`;
-    }
+    if (!listaActs || listaActs.length === 0) return `<div class="resumen-empty-acts"><span class="icon">📭</span>No hay actividades en este estado.</div>`;
     return listaActs.map(a => {
         const pct = parseFloat(a.porcentaje_aporte) || 0;
         const col = ESTADO_COLORS[a.estado] || '#94a3b8';
         const lbl = ESTADO_LABELS[a.estado] || a.estado;
         const ic  = ESTADO_ICONS[a.estado] || '📝';
         const fecha = a.fecha_limite ? formatearFecha(a.fecha_limite) : '—';
-        return `
-            <div class="resumen-act-item" style="border-left-color:${col};" onclick="abrirDetalleDesdeResumen(${a.id_actividad}, ${PROYECTO_ID})">
-                <div class="resumen-act-info">
-                    <div class="resumen-act-title">${escapeHtml(a.titulo)}</div>
-                    <div class="resumen-act-meta">
-                        <span style="color:${col}; font-weight:700;">${ic} ${lbl}</span>
-                        <span class="dot-sep">•</span>
-                        <span>🏁 ${fecha}</span>
-                    </div>
-                </div>
-                <div class="resumen-act-pct">${pct}%</div>
-            </div>
-        `;
+        return `<div class="resumen-act-item" style="border-left-color:${col};" onclick="abrirDetalleDesdeResumen(${a.id_actividad}, ${PROYECTO_ID})"><div class="resumen-act-info"><div class="resumen-act-title">${escapeHtml(a.titulo)}</div><div class="resumen-act-meta"><span style="color:${col}; font-weight:700;">${ic} ${lbl}</span><span class="dot-sep">•</span><span>🏁 ${fecha}</span></div></div><div class="resumen-act-pct">${pct}%</div></div>`;
     }).join('');
 }
 
@@ -3535,7 +2613,6 @@ function filtrarResumen(estado, el) {
     const btnVerTodas = document.getElementById('btnVerTodas');
     const tarjetas = document.querySelectorAll('.resumen-stat-card');
     const data = window._resumenActsData || [];
-
     if (estado === 'todas') {
         tarjetas.forEach(t => t.classList.remove('filtro-activo'));
         titulo.innerHTML = '📋 Todas las actividades';
@@ -3544,154 +2621,92 @@ function filtrarResumen(estado, el) {
         listaContenedor.innerHTML = generarListaActs(data);
         return;
     }
-
     tarjetas.forEach(t => t.classList.remove('filtro-activo'));
     if (el) el.classList.add('filtro-activo');
-
     const filtradas = data.filter(a => a.estado === estado);
-
     const labelStr = ESTADO_LABELS[estado] || estado;
     titulo.innerHTML = `📋 Actividades: ${labelStr}`;
     count.textContent = filtradas.length + ' en total';
     btnVerTodas.style.display = 'inline-flex';
-
     listaContenedor.innerHTML = generarListaActs(filtradas);
 }
+function abrirDetalleDesdeResumen(idActividad, idProyecto) { cerrarResumenUsuario(); setTimeout(() => abrirDetalleActividad(idActividad), 200); }
 
-function abrirDetalleDesdeResumen(idActividad, idProyecto) {
-    cerrarResumenUsuario();
-    setTimeout(() => abrirDetalleActividad(idActividad), 200);
-}
-
-function mostrarMensaje(tipo, titulo, texto, callback) {
-    CALLBACK_MENSAJE = callback || null;
-    document.getElementById('mensajeIcon').textContent = tipo === 'ok' ? '✅' : (tipo === 'error' ? '❌' : 'ℹ️');
-    document.getElementById('mensajeTitulo').textContent = titulo;
-    document.getElementById('mensajeTexto').textContent = texto;
-    document.getElementById('modalMensaje').classList.remove('hidden');
-}
-
-function cerrarModalMensaje() { document.getElementById('modalMensaje').classList.add('hidden'); if (CALLBACK_MENSAJE) { const cb = CALLBACK_MENSAJE; CALLBACK_MENSAJE = null; cb(); } }
-
+/* ============================================================
+   ARCHIVOS / ENLACES / COMENTARIOS
+   ============================================================ */
 function toggleCargarMenu(e) { e.stopPropagation(); const menu = document.getElementById('cargarMenu'); const btn = document.getElementById('btnCargar'); if (!menu) return; menu.classList.toggle('open'); btn.classList.toggle('open'); }
 document.addEventListener('click', () => { const menu = document.getElementById('cargarMenu'); const btn = document.getElementById('btnCargar'); if (menu) menu.classList.remove('open'); if (btn) btn.classList.remove('open'); });
-
 function cargarArchivo(tipo) {
     const input = document.createElement('input');
     input.type = 'file'; input.accept = tipo === 'imagen' ? 'image/*' : '*/*';
     input.onchange = () => subirArchivo(input.files[0], tipo);
     input.click();
 }
-
-/* ============================================================
-   ✅ AUTO-CAMBIO a "En curso" al subir archivo
-   Si la actividad estaba en "por_hacer", después de subir el
-   archivo se cambia automáticamente a "en_curso".
-   ============================================================ */
 async function subirArchivo(file, tipo) {
     if (!file) return;
     const fd = new FormData();
-    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL);
-    fd.append('tipo', tipo);
-    fd.append('archivo', file);
+    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL); fd.append('tipo', tipo); fd.append('archivo', file);
     try {
         const res = await fetch('api/upload_attachment.php', { method:'POST', body: fd });
         const json = await res.json();
-        if (json.error) {
-            mostrarMensaje('error','❌ Error', json.error);
-            return;
-        }
-
-        // ✅ Auto-cambio a "En curso" si estaba en "Por hacer"
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); return; }
         const actividadActualEl = document.getElementById('actividad-' + ACTIVIDAD_ID_ACTUAL);
         const estadoActual = actividadActualEl ? actividadActualEl.dataset.estado : null;
-
         if (estadoActual === 'por_hacer') {
             try {
-                await fetch('api/update_activity_status.php', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' })
-                });
+                const resAuto = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' }) });
+                const jsonAuto = await resAuto.json();
                 if (actividadActualEl) actividadActualEl.dataset.estado = 'en_curso';
+                if (jsonAuto && !jsonAuto.error) procesarRespuestaJerarquia(jsonAuto, PROYECTO_ID, ACTIVIDAD_ID_ACTUAL, 'en_curso');
                 mostrarToast('✅ Archivo subido. Actividad movida a "En curso" automáticamente.', '✅');
-            } catch (e) {
-                console.warn('No se pudo cambiar el estado automáticamente:', e);
-                mostrarToast('✅ Archivo subido.', '✅');
-            }
-        } else {
-            mostrarToast('✅ Archivo subido correctamente.', '✅');
-        }
-
+            } catch (e) { console.warn('No se pudo cambiar el estado automáticamente:', e); mostrarToast('✅ Archivo subido.', '✅'); }
+        } else mostrarToast('✅ Archivo subido correctamente.', '✅');
         setTimeout(() => abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL), 600);
-    } catch (e) {
-        mostrarMensaje('error','❌ Error', e.message);
-    }
+    } catch (e) { mostrarMensaje('error','❌ Error', e.message); }
 }
-
 function cargarEnlace() {
-    const modal = document.getElementById('modalEnlace');
+    let modal = document.getElementById('modalEnlace');
     if (!modal) {
         const html = `<div id="modalEnlace" class="modal hidden" style="z-index:3500;"><div class="modal-content" style="max-width:500px;"><span class="close" onclick="document.getElementById('modalEnlace').classList.add('hidden')">×</span><h2>🔗 Pegar enlace</h2><input type="url" class="input" id="inputEnlace" placeholder="https://ejemplo.com"><div style="display:flex; gap:10px; margin-top:16px;"><button class="btn btn-outline" onclick="document.getElementById('modalEnlace').classList.add('hidden')" style="flex:1;">← Cancelar</button><button class="btn" onclick="guardarEnlace()" style="flex:1;">✓ Guardar</button></div></div></div>`;
         document.body.insertAdjacentHTML('beforeend', html);
+        modal = document.getElementById('modalEnlace');
     }
-    document.getElementById('modalEnlace').classList.remove('hidden');
+    modal.classList.remove('hidden');
     document.getElementById('inputEnlace').value = '';
     setTimeout(() => document.getElementById('inputEnlace').focus(), 100);
 }
-
 async function guardarEnlace() {
     const url = document.getElementById('inputEnlace').value.trim();
     if (!url) { mostrarMensaje('error','⚠️ URL vacía','Escribe un enlace válido.'); return; }
     const fd = new FormData();
-    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL);
-    fd.append('tipo', 'enlace');
-    fd.append('url', url);
+    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL); fd.append('tipo', 'enlace'); fd.append('url', url);
     try {
         const res = await fetch('api/upload_attachment.php', { method:'POST', body: fd });
         const json = await res.json();
-        if (json.error) {
-            mostrarMensaje('error','❌ Error', json.error);
-            return;
-        }
-
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); return; }
         document.getElementById('modalEnlace').classList.add('hidden');
-
-        // ✅ Auto-cambio a "En curso" si estaba en "Por hacer"
         const actividadActualEl = document.getElementById('actividad-' + ACTIVIDAD_ID_ACTUAL);
         const estadoActual = actividadActualEl ? actividadActualEl.dataset.estado : null;
-
         if (estadoActual === 'por_hacer') {
             try {
-                await fetch('api/update_activity_status.php', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' })
-                });
+                const resAuto = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: ACTIVIDAD_ID_ACTUAL, estado: 'en_curso' }) });
+                const jsonAuto = await resAuto.json();
                 if (actividadActualEl) actividadActualEl.dataset.estado = 'en_curso';
+                if (jsonAuto && !jsonAuto.error) procesarRespuestaJerarquia(jsonAuto, PROYECTO_ID, ACTIVIDAD_ID_ACTUAL, 'en_curso');
                 mostrarToast('✅ Enlace guardado. Actividad movida a "En curso" automáticamente.', '✅');
-            } catch (e) {
-                console.warn('No se pudo cambiar el estado automáticamente:', e);
-                mostrarToast('✅ Enlace guardado.', '✅');
-            }
-        } else {
-            mostrarToast('✅ Enlace guardado correctamente.', '✅');
-        }
-
+            } catch (e) { console.warn('No se pudo cambiar el estado automáticamente:', e); mostrarToast('✅ Enlace guardado.', '✅'); }
+        } else mostrarToast('✅ Enlace guardado correctamente.', '✅');
         setTimeout(() => abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL), 600);
-    } catch (e) {
-        mostrarMensaje('error','❌ Error', e.message);
-    }
+    } catch (e) { mostrarMensaje('error','❌ Error', e.message); }
 }
-
 async function enviarComentario() {
     const ta = document.getElementById('nuevoComentario');
     if (!ta) return;
     const contenido = ta.value.trim();
     if (!contenido) return;
     const fd = new FormData();
-    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL);
-    fd.append('contenido', contenido);
+    fd.append('id_actividad', ACTIVIDAD_ID_ACTUAL); fd.append('contenido', contenido);
     try {
         const res = await fetch('api/add_comment.php', { method:'POST', body: fd });
         const json = await res.json();
@@ -3699,101 +2714,20 @@ async function enviarComentario() {
         else abrirDetalleActividad(ACTIVIDAD_ID_ACTUAL);
     } catch (e) { mostrarMensaje('error','❌ Error', e.message); }
 }
-
 function eliminarActividad(id) {
     if (!PROYECTO_OPERATIVO) { mostrarMensaje('error','⏳','No puedes eliminar actividades ahora.'); return; }
     mostrarConfirmacion('🗑️ Eliminar actividad','¿Eliminar esta actividad? Esta acción se puede deshacer desde el administrador.', async () => {
         const res = await fetch('api/delete_activity.php', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id_actividad: id, accion: 'eliminar' }) });
         const json = await res.json();
-        if (json.error) mostrarMensaje('error','❌ Error', json.error);
-        else location.reload();
+        if (json.error) { mostrarMensaje('error','❌ Error', json.error); return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, null, null);
+        if (!requirioConfirmacion) { mostrarToast('Actividad eliminada.', '✅'); setTimeout(() => location.reload(), 1200); }
     });
 }
 
 /* ============================================================
-   PARCHE: mostrarConfirmacion con countdown 5s
+   LISTENER ESCAPE + CERRAR AL CLIC FUERA
    ============================================================ */
-function mostrarConfirmacion(titulo, texto, callback) {
-    let modal = document.getElementById('modalConfirmar');
-    if (!modal) {
-        const html = `
-            <div id="modalConfirmar" class="modal hidden" style="z-index:3500;">
-                <div class="modal-content" style="max-width:480px; text-align:center;">
-                    <div style="font-size:40pt; margin-bottom:10px;">⚠️</div>
-                    <h2 id="confirmarTitulo" style="color:var(--rtp-guinda); margin-bottom:10px;">Confirmar</h2>
-                    <p id="confirmarTexto" style="color:var(--rtp-gris); font-size:11pt; margin-bottom:20px;"></p>
-                    <div style="display:flex; gap:10px;">
-                        <button class="btn btn-outline" id="btnCancelarConfirmar" style="flex:1;">← Cancelar</button>
-                        <button class="btn" id="btnConfirmarSi" style="flex:1; background:#E5074C;">Sí, continuar</button>
-                    </div>
-                </div>
-            </div>`;
-        document.body.insertAdjacentHTML('beforeend', html);
-        modal = document.getElementById('modalConfirmar');
-    }
-
-    const btnSi = document.getElementById('btnConfirmarSi');
-    const btnCancelar = document.getElementById('btnCancelarConfirmar');
-
-    if (window._countdownConfirmarInterval) {
-        clearInterval(window._countdownConfirmarInterval);
-        window._countdownConfirmarInterval = null;
-    }
-
-    document.getElementById('confirmarTitulo').textContent = titulo;
-    document.getElementById('confirmarTexto').textContent = texto;
-    modal.classList.remove('hidden');
-
-    let segundos = 5;
-    btnSi.disabled = true;
-    btnSi.style.opacity = '0.55';
-    btnSi.style.cursor = 'not-allowed';
-    btnSi.textContent = `Espera ${segundos}s...`;
-
-    window._countdownConfirmarInterval = setInterval(() => {
-        segundos--;
-        if (segundos > 0) {
-            btnSi.textContent = `Espera ${segundos}s...`;
-        } else {
-            clearInterval(window._countdownConfirmarInterval);
-            window._countdownConfirmarInterval = null;
-            btnSi.disabled = false;
-            btnSi.style.opacity = '1';
-            btnSi.style.cursor = 'pointer';
-            btnSi.textContent = 'Sí, continuar';
-        }
-    }, 1000);
-
-    btnSi.onclick = () => {
-        if (btnSi.disabled) return;
-        if (window._countdownConfirmarInterval) {
-            clearInterval(window._countdownConfirmarInterval);
-            window._countdownConfirmarInterval = null;
-        }
-        cerrarModalConfirmar();
-        callback();
-    };
-
-    btnCancelar.onclick = () => {
-        if (window._countdownConfirmarInterval) {
-            clearInterval(window._countdownConfirmarInterval);
-            window._countdownConfirmarInterval = null;
-        }
-        cerrarModalConfirmar();
-    };
-}
-
-function cerrarModalConfirmar() {
-    if (window._countdownConfirmarInterval) {
-        clearInterval(window._countdownConfirmarInterval);
-        window._countdownConfirmarInterval = null;
-    }
-    const modal = document.getElementById('modalConfirmar');
-    if (modal) modal.classList.add('hidden');
-}
-
-function escapeHtml(s) { return (s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
-
 document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
         cerrarModalActividad(); cerrarModalInvitar(); cerrarModalPorcentajes(); cerrarDetalleActividad();
@@ -3801,10 +2735,9 @@ document.addEventListener('keydown', e => {
         cerrarModalModificarApertura(); cerrarModalHistorial(); cerrarModalAgregarResponsable(); cerrarModalFecha();
         cerrarModalFechaActividad(); cerrarModalMensaje(); cerrarModalConfirmar(); cerrarResumenUsuario(); cerrarModalAñadirResponsableTarjeta();
         cerrarModalDragProgramado(); cerrarModalDragBloqueado(); cerrarModalAperturarActividad();
-        cerrarModalEquipoActividad();
+        cerrarModalEquipoActividad(); cancelarConfirmarJerarquia();
     }
 });
-
 function cerrarAlClicFuera(idModal, fnCerrar) { const el = document.getElementById(idModal); if (!el) return; el.addEventListener('click', function (e) { if (e.target === this) fnCerrar(); }); }
 cerrarAlClicFuera('modalActividad', cerrarModalActividad);
 cerrarAlClicFuera('modalInvitar', cerrarModalInvitar);
@@ -3825,28 +2758,27 @@ cerrarAlClicFuera('modalDragProgramado', cerrarModalDragProgramado);
 cerrarAlClicFuera('modalDragBloqueado', cerrarModalDragBloqueado);
 cerrarAlClicFuera('modalAperturarActividad', cerrarModalAperturarActividad);
 cerrarAlClicFuera('modalEquipoActividad', cerrarModalEquipoActividad);
+cerrarAlClicFuera('modalConfirmarJerarquia', cancelarConfirmarJerarquia);
 
+/* ============================================================
+   DRAG PROGRAMADO
+   ============================================================ */
 function abrirModalDragProgramado(idActividad) {
-    DRAG_ACTIVIDAD_PROGRAMAR = idActividad;
-    DRAG_PROYECTO_PROGRAMAR = null;
+    DRAG_ACTIVIDAD_PROGRAMAR = idActividad; DRAG_PROYECTO_PROGRAMAR = null;
     const btn = document.getElementById('btnCountdownProgramar');
     const txt = document.getElementById('countdownTexto');
     const wrap = document.getElementById('dragFechaWrap');
     const btnConfirm = document.getElementById('btnConfirmarProgramar');
     const input = document.getElementById('inputFechaProgramar');
-    btn.disabled = true;
-    btn.classList.remove('ready');
-    btn.style.display = '';
+    btn.disabled = true; btn.classList.remove('ready'); btn.style.display = '';
     txt.textContent = 'Espera 8s...';
     wrap.classList.remove('visible');
-    btnConfirm.disabled = true;
-    btnConfirm.textContent = '💾 Programar actividad';
+    btnConfirm.disabled = true; btnConfirm.textContent = '💾 Programar actividad';
     input.value = '';
     if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
     document.getElementById('modalDragProgramado').classList.remove('hidden');
     iniciarCountdown();
 }
-
 function iniciarCountdown() {
     let segundos = 8;
     const btn = document.getElementById('btnCountdownProgramar');
@@ -3854,145 +2786,71 @@ function iniciarCountdown() {
     txt.textContent = 'Espera ' + segundos + 's...';
     COUNTDOWN_INTERVAL = setInterval(() => {
         segundos--;
-        if (segundos > 0) {
-            txt.textContent = 'Espera ' + segundos + 's...';
-        } else {
-            clearInterval(COUNTDOWN_INTERVAL);
-            COUNTDOWN_INTERVAL = null;
-            txt.textContent = '✅ Continuar';
-            btn.disabled = false;
-            btn.classList.add('ready');
-        }
+        if (segundos > 0) { txt.textContent = 'Espera ' + segundos + 's...'; }
+        else { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; txt.textContent = '✅ Continuar'; btn.disabled = false; btn.classList.add('ready'); }
     }, 1000);
 }
-
 function mostrarFechaProgramar() {
     const wrap = document.getElementById('dragFechaWrap');
     const btn = document.getElementById('btnCountdownProgramar');
     const btnConfirm = document.getElementById('btnConfirmarProgramar');
     const input = document.getElementById('inputFechaProgramar');
-    wrap.classList.add('visible');
-    btn.style.display = 'none';
-    btnConfirm.disabled = false;
+    wrap.classList.add('visible'); btn.style.display = 'none'; btnConfirm.disabled = false;
     if (!input.value) {
-        const manana = new Date();
-        manana.setDate(manana.getDate() + 1);
-        manana.setHours(9, 0, 0, 0);
-        const yyyy = manana.getFullYear();
-        const mm = String(manana.getMonth() + 1).padStart(2, '0');
-        const dd = String(manana.getDate()).padStart(2, '0');
-        const hh = String(manana.getHours()).padStart(2, '0');
-        const min = String(manana.getMinutes()).padStart(2, '0');
+        const manana = new Date(); manana.setDate(manana.getDate() + 1); manana.setHours(9, 0, 0, 0);
+        const yyyy = manana.getFullYear(); const mm = String(manana.getMonth() + 1).padStart(2, '0'); const dd = String(manana.getDate()).padStart(2, '0'); const hh = String(manana.getHours()).padStart(2, '0'); const min = String(manana.getMinutes()).padStart(2, '0');
         input.value = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
     }
     setTimeout(() => input.focus(), 100);
 }
-
 function cerrarModalDragProgramado() {
     if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
     document.getElementById('modalDragProgramado').classList.add('hidden');
-    const btn = document.getElementById('btnCountdownProgramar');
-    if (btn) btn.style.display = '';
-    if (DRAG_PROYECTO_PROGRAMAR === true) {
-        DRAG_PROYECTO_PROGRAMAR = null;
-    } else if (DRAG_ACTIVIDAD_PROGRAMAR !== null) {
-        DRAG_ACTIVIDAD_PROGRAMAR = null;
-        location.reload();
-    }
+    const btn = document.getElementById('btnCountdownProgramar'); if (btn) btn.style.display = '';
+    if (DRAG_PROYECTO_PROGRAMAR === true) { DRAG_PROYECTO_PROGRAMAR = null; }
+    else if (DRAG_ACTIVIDAD_PROGRAMAR !== null) { DRAG_ACTIVIDAD_PROGRAMAR = null; location.reload(); }
 }
-
 async function guardarProgramacionDrag() {
     if (DRAG_PROYECTO_PROGRAMAR === true) {
         const valor = document.getElementById('inputFechaProgramar').value;
-        if (!valor) {
-            mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.');
-            return;
-        }
+        if (!valor) { mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.'); return; }
         const fechaFormateada = valor.replace('T', ' ') + ':00';
-        const btn = document.getElementById('btnConfirmarProgramar');
-        btn.disabled = true;
-        btn.textContent = '⏳ Programando...';
-
+        const btn = document.getElementById('btnConfirmarProgramar'); btn.disabled = true; btn.textContent = '⏳ Programando...';
         try {
-            const res = await fetch('api/update_project_order.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    id_proyecto: PROYECTO_ID, 
-                    columna_manual: 'programado', 
-                    orden: 0,
-                    fecha_apertura: fechaFormateada
-                })
-            });
+            const res = await fetch('api/update_project_order.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_proyecto: PROYECTO_ID, columna_manual: 'programado', orden: 0, fecha_apertura: fechaFormateada }) });
             const json = await res.json();
-            if (json.error) {
-                alert('Error: ' + json.error);
-                btn.disabled = false;
-                btn.textContent = '💾 Programar';
-                return;
-            }
+            if (json.error) { alert('Error: ' + json.error); btn.disabled = false; btn.textContent = '💾 Programar'; return; }
             DRAG_PROYECTO_PROGRAMAR = null;
             document.getElementById('modalDragProgramado').classList.add('hidden');
             mostrarToast('✅ Proyecto programado correctamente.', '⏳');
             setTimeout(() => location.reload(), 1000);
-        } catch (e) {
-            alert('Error de red: ' + e.message);
-            btn.disabled = false;
-            btn.textContent = '💾 Programar';
-        }
+        } catch (e) { alert('Error de red: ' + e.message); btn.disabled = false; btn.textContent = '💾 Programar'; }
         return;
     }
-
     const idActividad = DRAG_ACTIVIDAD_PROGRAMAR;
     if (!idActividad) return;
     const valor = document.getElementById('inputFechaProgramar').value;
-    if (!valor) {
-        mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.');
-        return;
-    }
-    const fechaDate = valor.split('T')[0];
-    const btn = document.getElementById('btnConfirmarProgramar');
-    btn.disabled = true;
-    btn.textContent = '⏳ Programando...';
-
+    if (!valor) { mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la fecha y hora de apertura.'); return; }
+    const fechaCompleta = valor.replace('T', ' ') + ':00';
+    const btn = document.getElementById('btnConfirmarProgramar'); btn.disabled = true; btn.textContent = '⏳ Programando...';
     try {
-        const res1 = await fetch('api/update_activity_dates.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id_actividad: idActividad, campo: 'fecha_inicio', fecha: fechaDate })
-        });
+        const res1 = await fetch('api/update_activity_dates.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: idActividad, campo: 'fecha_inicio', fecha: fechaCompleta }) });
         const json1 = await res1.json();
-        if (json1.error) {
-            mostrarMensaje('error', '❌ No se pudo programar', json1.error);
-            btn.disabled = false;
-            btn.textContent = '💾 Programar actividad';
-            return;
-        }
-
-        const res2 = await fetch('api/update_activity_status.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id_actividad: idActividad, estado: 'programado' })
-        });
+        if (json1.error) { mostrarMensaje('error', '❌ No se pudo programar', json1.error); btn.disabled = false; btn.textContent = '💾 Programar actividad'; return; }
+        const res2 = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: idActividad, estado: 'programado' }) });
         const json2 = await res2.json();
-        if (json2.error) {
-            mostrarMensaje('error', '❌ No se pudo cambiar el estado', json2.error);
-            btn.disabled = false;
-            btn.textContent = '💾 Programar actividad';
-            return;
-        }
-
+        if (json2.error) { mostrarMensaje('error', '❌ No se pudo cambiar el estado', json2.error); btn.disabled = false; btn.textContent = '💾 Programar actividad'; return; }
         DRAG_ACTIVIDAD_PROGRAMAR = null;
         document.getElementById('modalDragProgramado').classList.add('hidden');
+        const requirioConfirmacion = procesarRespuestaJerarquia(json2, PROYECTO_ID, idActividad, 'programado');
         mostrarToast('✅ Actividad programada correctamente.', '✅');
-        setTimeout(() => location.reload(), 1000);
-    } catch (e) {
-        mostrarMensaje('error', '❌ Error de red', e.message);
-        btn.disabled = false;
-        btn.textContent = '💾 Programar actividad';
-    }
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1000);
+    } catch (e) { mostrarMensaje('error', '❌ Error de red', e.message); btn.disabled = false; btn.textContent = '💾 Programar actividad'; }
 }
 
+/* ============================================================
+   DRAG BLOQUEADO
+   ============================================================ */
 function abrirModalDragBloqueado(idActividad) {
     DRAG_ACTIVIDAD_BLOQUEAR = idActividad;
     document.getElementById('motivoDragBloqueo').value = '';
@@ -4002,56 +2860,51 @@ function abrirModalDragBloqueado(idActividad) {
     document.getElementById('btnConfirmarBloqueoDrag').classList.remove('visible');
     document.getElementById('modalDragBloqueado').classList.remove('hidden');
 }
-
 function habilitarMotivoDragBloqueo() {
     document.getElementById('dragMotivoWrap').classList.add('visible');
     document.getElementById('btnSiBloquear').style.display = 'none';
     document.getElementById('btnConfirmarBloqueoDrag').classList.add('visible');
     setTimeout(() => document.getElementById('motivoDragBloqueo').focus(), 100);
 }
-
 function cerrarModalDragBloqueado() {
     document.getElementById('modalDragBloqueado').classList.add('hidden');
-    if (DRAG_ACTIVIDAD_BLOQUEAR !== null) {
-        DRAG_ACTIVIDAD_BLOQUEAR = null;
-        location.reload();
-    }
+    if (DRAG_ACTIVIDAD_BLOQUEAR !== null) { DRAG_ACTIVIDAD_BLOQUEAR = null; location.reload(); }
 }
-
 async function guardarBloqueoDrag() {
     const idActividad = DRAG_ACTIVIDAD_BLOQUEAR;
     if (!idActividad) return;
     const motivo = document.getElementById('motivoDragBloqueo').value.trim();
-    if (!motivo) {
-        document.getElementById('dragMotivoError').classList.add('visible');
-        return;
-    }
+    if (!motivo) { document.getElementById('dragMotivoError').classList.add('visible'); return; }
     document.getElementById('dragMotivoError').classList.remove('visible');
-    const btn = document.getElementById('btnConfirmarBloqueoDrag');
-    btn.disabled = true;
-    btn.textContent = '⏳ Bloqueando...';
-
+    const btn = document.getElementById('btnConfirmarBloqueoDrag'); btn.disabled = true; btn.textContent = '⏳ Bloqueando...';
     try {
-        const res = await fetch('api/block_activity.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id_actividad: idActividad, motivo: motivo })
-        });
+        const res = await fetch('api/block_activity.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: idActividad, motivo }) });
         const json = await res.json();
-        if (json.error) {
-            mostrarMensaje('error', '❌ No se pudo bloquear', json.error);
-            btn.disabled = false;
-            btn.textContent = '🔒 Confirmar bloqueo';
-            return;
-        }
+        if (json.error) { mostrarMensaje('error', '❌ No se pudo bloquear', json.error); btn.disabled = false; btn.textContent = '🔒 Confirmar bloqueo'; return; }
         DRAG_ACTIVIDAD_BLOQUEAR = null;
         document.getElementById('modalDragBloqueado').classList.add('hidden');
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, idActividad, 'bloqueado');
         mostrarToast('✅ Actividad bloqueada correctamente.', '✅');
-        setTimeout(() => location.reload(), 1000);
-    } catch (e) {
-        mostrarMensaje('error', '❌ Error de red', e.message);
-        btn.disabled = false;
-        btn.textContent = '🔒 Confirmar bloqueo';
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1000);
+    } catch (e) { mostrarMensaje('error', '❌ Error de red', e.message); btn.disabled = false; btn.textContent = '🔒 Confirmar bloqueo'; }
+}
+
+/* ============================================================
+   🔥 APERTURAR / DESBLOQUEAR ACTIVIDAD (adaptativo + fecha término)
+   ============================================================ */
+function toggleFechaTermino() {
+    const radioNueva = document.getElementById('radioNuevaFecha');
+    const optMantener = document.getElementById('optMantenerFecha');
+    const optNueva = document.getElementById('optNuevaFecha');
+    const input = document.getElementById('inputNuevaFechaLimite');
+    if (radioNueva.checked) {
+        optNueva.classList.add('seleccionada');
+        optMantener.classList.remove('seleccionada');
+        input.classList.add('visible');
+    } else {
+        optMantener.classList.add('seleccionada');
+        optNueva.classList.remove('seleccionada');
+        input.classList.remove('visible');
     }
 }
 
@@ -4059,29 +2912,90 @@ function abrirModalAperturarActividad(idActividad, columnaDestino, estadoAnterio
     APERTURAR_ACTIVIDAD_ID = idActividad;
     APERTURAR_COLUMNA_DESTINO = columnaDestino;
     APERTURAR_ESTADO_ANTERIOR = estadoAnterior;
-    document.getElementById('aperturarDestinoLabel').textContent = ESTADO_LABELS[columnaDestino] || columnaDestino;
-    const btn = document.getElementById('btnCountdownAperturar');
-    const txt = document.getElementById('countdownAperturarTexto');
-    const btnConfirm = document.getElementById('btnConfirmarAperturar');
-    btn.disabled = true;
-    btn.classList.remove('ready');
-    btn.style.display = '';
-    btnConfirm.disabled = true;
-    txt.textContent = 'Espera 5s...';
+
+    // Buscar la fecha límite actual de la tarjeta en el DOM
+    const cardEl = document.getElementById('actividad-' + idActividad);
+    let fechaLimiteActual = '';
+    if (cardEl) {
+        const dateFin = cardEl.querySelector('.date-fin');
+        // No podemos extraer la fecha fácilmente del texto formateado; la leemos vía API al confirmar.
+    }
+    APERTURAR_FECHA_LIMITE_ACTUAL = null;
+
+    const modalContent = document.querySelector('#modalAperturarActividad .modal-content');
+    const titulo = document.getElementById('modalAperturarActividadTitulo');
+    const subtitulo = document.getElementById('modalAperturarActividadSub');
+    const btnConfirmar = document.getElementById('btnConfirmarAperturar');
+    const countdownBtn = document.getElementById('btnCountdownAperturar');
+    const nombreColumna = (ESTADO_LABELS[columnaDestino] || columnaDestino);
+
+    if (estadoAnterior === 'programado') {
+        modalContent.style.borderTop = '5px solid #266cb4';
+        titulo.textContent = '⚡ Aperturar actividad';
+        titulo.style.color = '#266cb4';
+        subtitulo.style.background = '#eef6fd';
+        subtitulo.style.borderLeftColor = '#266cb4';
+        subtitulo.style.color = '#1e3a5f';
+        subtitulo.innerHTML = `¿Deseas que <b>esta actividad se aperture ahora mismo</b>?<br><br>Se moverá a la columna <b>${nombreColumna}</b> y quedará disponible para trabajar en ella inmediatamente.`;
+        countdownBtn.style.background = '';
+        btnConfirmar.style.background = '';
+        btnConfirmar.innerHTML = '✅ Sí, aperturar ahora mismo';
+    } else {
+        modalContent.style.borderTop = '5px solid #E5074C';
+        titulo.textContent = '🔓 Desbloquear actividad';
+        titulo.style.color = '#E5074C';
+        subtitulo.style.background = '#fde8ec';
+        subtitulo.style.borderLeftColor = '#E5074C';
+        subtitulo.style.color = '#991b1b';
+        subtitulo.innerHTML = `Esta actividad estaba <b>bloqueada</b>. ¿Seguro que deseas <b>desbloquearla</b> ahora mismo?<br><br>Se moverá a la columna <b>${nombreColumna}</b> y quedará disponible para trabajar en ella inmediatamente.`;
+        countdownBtn.style.background = '#E5074C';
+        btnConfirmar.style.background = '#E5074C';
+        btnConfirmar.innerHTML = '🔓 Sí, desbloquear ahora';
+    }
+
+    // Reset fecha término
+    document.getElementById('radioMantenerFecha').checked = true;
+    document.getElementById('optMantenerFecha').classList.add('seleccionada');
+    document.getElementById('optNuevaFecha').classList.remove('seleccionada');
+    document.getElementById('inputNuevaFechaLimite').classList.remove('visible');
+    document.getElementById('inputNuevaFechaLimite').value = '';
+    document.getElementById('fechaActualLabel').textContent = '—';
+    document.getElementById('aperturaFechaWrap').classList.remove('visible');
+
+    // Obtener la fecha límite actual vía API (rápido, sin bloquear UI)
+    fetch('api/activity_detail.php?id=' + idActividad)
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.actividad && data.actividad.fecha_limite) {
+                APERTURAR_FECHA_LIMITE_ACTUAL = data.actividad.fecha_limite;
+                document.getElementById('fechaActualLabel').textContent = formatearFecha(data.actividad.fecha_limite);
+                document.getElementById('inputNuevaFechaLimite').value = data.actividad.fecha_limite;
+            }
+        })
+        .catch(() => {});
+
+    countdownBtn.disabled = true;
+    countdownBtn.classList.remove('ready');
+    btnConfirmar.disabled = true;
+    document.getElementById('countdownAperturarTexto').textContent = 'Espera 5s...';
+
     if (COUNTDOWN_APERTURAR_INTERVAL) { clearInterval(COUNTDOWN_APERTURAR_INTERVAL); COUNTDOWN_APERTURAR_INTERVAL = null; }
+
     document.getElementById('modalAperturarActividad').classList.remove('hidden');
+
     let segundos = 5;
     COUNTDOWN_APERTURAR_INTERVAL = setInterval(() => {
         segundos--;
         if (segundos > 0) {
-            txt.textContent = 'Espera ' + segundos + 's...';
+            document.getElementById('countdownAperturarTexto').textContent = 'Espera ' + segundos + 's...';
         } else {
-            clearInterval(COUNTDOWN_APERTURAR_INTERVAL);
-            COUNTDOWN_APERTURAR_INTERVAL = null;
-            txt.textContent = '✅ Ya puedes aperturar';
-            btn.disabled = false;
-            btn.classList.add('ready');
-            btnConfirm.disabled = false;
+            clearInterval(COUNTDOWN_APERTURAR_INTERVAL); COUNTDOWN_APERTURAR_INTERVAL = null;
+            document.getElementById('countdownAperturarTexto').textContent = '✅ Ya puedes continuar';
+            countdownBtn.disabled = false;
+            countdownBtn.classList.add('ready');
+            btnConfirmar.disabled = false;
+            // Mostrar la sección de fecha de término ahora que ya puede confirmar
+            document.getElementById('aperturaFechaWrap').classList.add('visible');
         }
     }, 1000);
 }
@@ -4090,102 +3004,95 @@ function cerrarModalAperturarActividad() {
     if (COUNTDOWN_APERTURAR_INTERVAL) { clearInterval(COUNTDOWN_APERTURAR_INTERVAL); COUNTDOWN_APERTURAR_INTERVAL = null; }
     document.getElementById('modalAperturarActividad').classList.add('hidden');
     if (APERTURAR_ACTIVIDAD_ID !== null) {
-        APERTURAR_ACTIVIDAD_ID = null;
-        APERTURAR_COLUMNA_DESTINO = null;
-        APERTURAR_ESTADO_ANTERIOR = null;
+        APERTURAR_ACTIVIDAD_ID = null; APERTURAR_COLUMNA_DESTINO = null; APERTURAR_ESTADO_ANTERIOR = null;
         location.reload();
     }
+}
+
+function mostrarFechaAperturarActividad() {
+    // El botón de countdown, al activarse, se oculta y muestra la sección de fecha
+    document.getElementById('aperturaFechaWrap').classList.add('visible');
+    const countdownBtn = document.getElementById('btnCountdownAperturar');
+    countdownBtn.style.display = 'none';
 }
 
 async function confirmarAperturarActividad() {
     const idActividad = APERTURAR_ACTIVIDAD_ID;
     const columnaDestino = APERTURAR_COLUMNA_DESTINO;
     if (!idActividad || !columnaDestino) return;
+
+    // Validar nueva fecha si se eligió esa opción
+    const radioNueva = document.getElementById('radioNuevaFecha');
+    let nuevaFechaLimite = null;
+    if (radioNueva && radioNueva.checked) {
+        nuevaFechaLimite = document.getElementById('inputNuevaFechaLimite').value;
+        if (!nuevaFechaLimite) { mostrarMensaje('error', '⚠️ Falta fecha', 'Selecciona la nueva fecha límite o elige "mantener la fecha actual".'); return; }
+    }
+
     const btn = document.getElementById('btnConfirmarAperturar');
-    btn.disabled = true;
-    btn.textContent = '⏳ Aperturando...';
+    btn.disabled = true; btn.textContent = '⏳ Procesando...';
 
     try {
+        // 1) Si el usuario eligió nueva fecha límite, actualizarla
+        if (nuevaFechaLimite && nuevaFechaLimite !== APERTURAR_FECHA_LIMITE_ACTUAL) {
+            const resF = await fetch('api/update_activity_dates.php', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id_actividad: idActividad, campo: 'fecha_limite', fecha: nuevaFechaLimite })
+            });
+            const jsonF = await resF.json();
+            if (jsonF.error) { mostrarMensaje('error', '❌ No se pudo actualizar la fecha', jsonF.error); btn.disabled = false; btn.textContent = APERTURAR_ESTADO_ANTERIOR === 'programado' ? '✅ Sí, aperturar ahora mismo' : '🔓 Sí, desbloquear ahora'; return; }
+        }
+
+        // 2) Si venía de programado, actualizar fecha_inicio a hoy
         if (APERTURAR_ESTADO_ANTERIOR === 'programado') {
             const hoy = new Date();
-            const yyyy = hoy.getFullYear();
-            const mm = String(hoy.getMonth() + 1).padStart(2, '0');
-            const dd = String(hoy.getDate()).padStart(2, '0');
+            const yyyy = hoy.getFullYear(); const mm = String(hoy.getMonth() + 1).padStart(2, '0'); const dd = String(hoy.getDate()).padStart(2, '0');
             const fechaHoy = `${yyyy}-${mm}-${dd}`;
-            await fetch('api/update_activity_dates.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id_actividad: idActividad, campo: 'fecha_inicio', fecha: fechaHoy })
-            });
+            await fetch('api/update_activity_dates.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: idActividad, campo: 'fecha_inicio', fecha: fechaHoy + ' 00:00:00' }) });
         }
 
-        const res = await fetch('api/update_activity_status.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id_actividad: idActividad, estado: columnaDestino })
-        });
+        // 3) Cambiar el estado al destino
+        const res = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: idActividad, estado: columnaDestino }) });
         const json = await res.json();
-        if (json.error) {
-            mostrarMensaje('error', '❌ No se pudo mover', json.error);
-            btn.disabled = false;
-            btn.textContent = '✅ Sí, aperturar ahora mismo';
-            return;
-        }
-        APERTURAR_ACTIVIDAD_ID = null;
-        APERTURAR_COLUMNA_DESTINO = null;
+        if (json.error) { mostrarMensaje('error', '❌ No se pudo mover', json.error); btn.disabled = false; btn.textContent = APERTURAR_ESTADO_ANTERIOR === 'programado' ? '✅ Sí, aperturar ahora mismo' : '🔓 Sí, desbloquear ahora'; return; }
+
+        APERTURAR_ACTIVIDAD_ID = null; APERTURAR_COLUMNA_DESTINO = null; APERTURAR_ESTADO_ANTERIOR = null; APERTURAR_FECHA_LIMITE_ACTUAL = null;
         document.getElementById('modalAperturarActividad').classList.add('hidden');
-        mostrarToast('✅ Actividad aperturada y movida a ' + (ESTADO_LABELS[columnaDestino] || columnaDestino) + '.', '✅');
-        setTimeout(() => location.reload(), 1000);
-    } catch (e) {
-        mostrarMensaje('error', '❌ Error de red', e.message);
-        btn.disabled = false;
-        btn.textContent = '✅ Sí, aperturar ahora mismo';
-    }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, idActividad, columnaDestino);
+        const accion = (APERTURAR_ESTADO_ANTERIOR === 'programado') ? 'aperturada' : 'desbloqueada';
+        mostrarToast(`✅ Actividad ${accion} y movida a ${ESTADO_LABELS[columnaDestino] || columnaDestino}.`, '✅');
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1000);
+    } catch (e) { mostrarMensaje('error', '❌ Error de red', e.message); btn.disabled = false; btn.textContent = APERTURAR_ESTADO_ANTERIOR === 'programado' ? '✅ Sí, aperturar ahora mismo' : '🔓 Sí, desbloquear ahora'; }
 }
 
+/* ============================================================
+   DRAG & DROP
+   ============================================================ */
 const COLS_PERMITIDAS_RESP = ['por_hacer', 'en_curso', 'en_revision'];
 const COLS_TODAS = ['por_hacer', 'en_curso', 'en_revision', 'completada', 'programado', 'bloqueado'];
 
-function columnasPermitidasPara(rol) {
-    if (rol === 'administrador') return COLS_TODAS;
-    if (rol === 'responsable') return COLS_PERMITIDAS_RESP;
-    return [];
-}
-
-function puedeBrillarColumna(rol, col) {
-    if (rol === 'administrador') return true;
-    if (rol === 'responsable') return COLS_PERMITIDAS_RESP.includes(col);
-    return false;
-}
-
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', function () {
     if (!PUEDE_REORDENAR) return;
     let ARRASTRANDO = false, dragCard = null, ghostCard = null, placeholder = null, offsetX = 0, offsetY = 0;
-    window.cardEstaSiendoArrastrada = function() { return ARRASTRANDO; };
-    const handles = document.querySelectorAll('.drag-handle[data-drag="true"]');
-    handles.forEach(handle => {
-        let dragIniciado = false; let startX = 0, startY = 0;
+    window.cardEstaSiendoArrastrada = function () { return ARRASTRANDO; };
+    document.querySelectorAll('.drag-handle[data-drag="true"]').forEach(handle => {
+        let dragIniciado = false, startX = 0, startY = 0;
         handle.addEventListener('mousedown', (e) => {
             if (e.button !== 0) return;
             dragIniciado = false; startX = e.clientX; startY = e.clientY;
-            window.addEventListener('mousemove', onMouseMoveStart);
-            window.addEventListener('mouseup', onMouseUpStart, { once: true });
-            function onMouseMoveStart(ev) {
-                const dx = Math.abs(ev.clientX - startX); const dy = Math.abs(ev.clientY - startY);
-                if (dx > 4 || dy > 4) { dragIniciado = true; ev.preventDefault(); window.removeEventListener('mousemove', onMouseMoveStart); window.removeEventListener('mouseup', onMouseUpStart); iniciarDrag(handle, ev); }
-            }
-            function onMouseUpStart() { window.removeEventListener('mousemove', onMouseMoveStart); }
+            const onMoveStart = (ev) => {
+                const dx = Math.abs(ev.clientX - startX), dy = Math.abs(ev.clientY - startY);
+                if (dx > 4 || dy > 4) { ev.preventDefault(); window.removeEventListener('mousemove', onMoveStart); window.removeEventListener('mouseup', onUpStart); iniciarDrag(handle, ev); }
+            };
+            const onUpStart = () => window.removeEventListener('mousemove', onMoveStart);
+            window.addEventListener('mousemove', onMoveStart);
+            window.addEventListener('mouseup', onUpStart, { once: true });
         });
     });
-
     function iniciarDrag(handle, e) {
         const card = handle.closest('.project-card');
-        if (!card) return;
-        if (USER_ROL === 'visualizador') return;
-        if (USER_ROL === 'responsable') {
-            const estado = card.dataset.estado;
-            if (!COLS_PERMITIDAS_RESP.includes(estado)) return;
-        }
+        if (!card || USER_ROL === 'visualizador') return;
+        if (USER_ROL === 'responsable' && !COLS_PERMITIDAS_RESP.includes(card.dataset.estado)) return;
         ARRASTRANDO = true; dragCard = card;
         const rect = card.getBoundingClientRect();
         offsetX = e.clientX - rect.left; offsetY = e.clientY - rect.top;
@@ -4200,33 +3107,25 @@ document.addEventListener('DOMContentLoaded', function() {
         window.addEventListener('mousemove', onMouseMove);
         window.addEventListener('mouseup', onMouseUp, { once: true });
     }
-
     function onMouseMove(e) {
         if (!ARRASTRANDO) return; e.preventDefault();
         ghostCard.style.left = (e.clientX - offsetX) + 'px'; ghostCard.style.top = (e.clientY - offsetY) + 'px';
         const elBajo = document.elementFromPoint(e.clientX, e.clientY); if (!elBajo) return;
         const colDest = elBajo.closest('.kanban-col'); if (!colDest) return;
-
         const col = colDest.dataset.col;
-        const puedeSoltarAqui = puedeBrillarColumna(USER_ROL, col);
-
+        const puede = puedeBrillarColumna(USER_ROL, col);
         document.querySelectorAll('.kanban-col.drag-over-target-task').forEach(c => c.classList.remove('drag-over-target-task'));
-
-        if (!puedeSoltarAqui) {
-            return;
-        }
-
+        if (!puede) return;
         colDest.classList.add('drag-over-target-task');
         const contenedorDest = colDest.querySelector('.board-cards-task'); if (!contenedorDest) return;
         if (placeholder.parentNode !== contenedorDest) contenedorDest.appendChild(placeholder);
         const cards = [...contenedorDest.querySelectorAll('.project-card:not(.drag-origin):not(.drag-ghost)')];
         let refCard = null;
-        for (const c of cards) { const rect = c.getBoundingClientRect(); if (e.clientY < rect.top + rect.height / 2) { refCard = c; break; } }
+        for (const c of cards) { const r = c.getBoundingClientRect(); if (e.clientY < r.top + r.height / 2) { refCard = c; break; } }
         if (refCard) { if (placeholder.nextElementSibling !== refCard) contenedorDest.insertBefore(placeholder, refCard); }
-        else { if (contenedorDest.lastElementChild !== placeholder) contenedorDest.appendChild(placeholder); }
+        else if (contenedorDest.lastElementChild !== placeholder) contenedorDest.appendChild(placeholder);
     }
-
-    function onMouseUp(e) {
+    function onMouseUp() {
         if (!ARRASTRANDO) return; window.removeEventListener('mousemove', onMouseMove);
         let colFinal = null, contenedorDest = null;
         if (placeholder && placeholder.parentNode) { contenedorDest = placeholder.closest('.board-cards-task'); if (contenedorDest) colFinal = contenedorDest.dataset.col; }
@@ -4240,118 +3139,69 @@ document.addEventListener('DOMContentLoaded', function() {
         if (dragCard && colFinal) {
             const id = parseInt(dragCard.dataset.id, 10);
             const estadoOriginal = dragCard.dataset.estado;
-
             if (colFinal !== estadoOriginal) {
-
-                if (USER_ROL === 'visualizador') {
-                    location.reload();
-                    return;
+                if (USER_ROL === 'visualizador') { location.reload(); return; }
+                if (USER_ROL === 'responsable' && !COLS_PERMITIDAS_RESP.includes(colFinal)) {
+                    alert('Como responsable solo puedes mover actividades entre Por hacer, En curso y En revisión.');
+                    location.reload(); return;
                 }
-                if (USER_ROL === 'responsable') {
-                    if (!COLS_PERMITIDAS_RESP.includes(colFinal)) {
-                        alert('Como responsable solo puedes mover actividades entre Por hacer, En curso y En revisión.');
-                        location.reload();
-                        return;
-                    }
-                }
-
                 if (USER_ROL === 'administrador' && colFinal === 'programado') {
-                    dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
+                    dragCard = ghostCard = placeholder = null; ARRASTRANDO = false;
                     abrirModalDragProgramado(id);
                     return;
                 }
-
                 if (USER_ROL === 'administrador' && colFinal === 'bloqueado') {
-                    dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
+                    dragCard = ghostCard = placeholder = null; ARRASTRANDO = false;
                     abrirModalDragBloqueado(id);
                     return;
                 }
-
-                if (USER_ROL === 'administrador' && estadoOriginal === 'programado') {
-                    dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
-                    abrirModalAperturarActividad(id, colFinal, 'programado');
+                if (USER_ROL === 'administrador' && (estadoOriginal === 'programado' || estadoOriginal === 'bloqueado')) {
+                    dragCard = ghostCard = placeholder = null; ARRASTRANDO = false;
+                    abrirModalAperturarActividad(id, colFinal, estadoOriginal);
                     return;
                 }
-
-                if (USER_ROL === 'administrador' && estadoOriginal === 'bloqueado') {
-                    dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
-                    abrirModalAperturarActividad(id, colFinal, 'bloqueado');
-                    return;
-                }
-
+                window._estadoOriginalActividad = estadoOriginal;
                 guardarNuevaColumnaActividad(id, colFinal);
             }
         }
-        dragCard = null; ghostCard = null; placeholder = null; ARRASTRANDO = false;
+        dragCard = ghostCard = placeholder = null;
+        ARRASTRANDO = false;
     }
 });
 
 /* ============================================================
-   PARCHE: guardarNuevaColumnaActividad con animación drop-success
+   GUARDAR NUEVA COLUMNA (DRAG & DROP)
    ============================================================ */
 async function guardarNuevaColumnaActividad(id, nuevaColumna) {
     try {
-        const res = await fetch('api/update_activity_status.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id_actividad: id, estado: nuevaColumna })
-        });
+        const res = await fetch('api/update_activity_status.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_actividad: id, estado: nuevaColumna }) });
         const json = await res.json();
-        if (json.error) {
-            alert(json.error);
-            location.reload();
-            return;
-        }
-
+        if (json.error) { alert(json.error); location.reload(); return; }
+        const requirioConfirmacion = procesarRespuestaJerarquia(json, PROYECTO_ID, id, nuevaColumna);
         const cardEl = document.getElementById('actividad-' + id);
         if (cardEl) {
             cardEl.classList.remove('drop-success');
             void cardEl.offsetWidth;
             cardEl.classList.add('drop-success');
-            cardEl.dataset.estado = nuevaColumna;
+            if (!requirioConfirmacion) cardEl.dataset.estado = nuevaColumna;
         }
+        if (!requirioConfirmacion) setTimeout(() => location.reload(), 1100);
+    } catch (e) { console.error(e); location.reload(); }
+}
 
-        setTimeout(() => location.reload(), 1100);
-    } catch (e) {
-        console.error(e);
-        location.reload();
+/* ============================================================
+   TOAST PERSISTENTE TRAS RELOAD
+   ============================================================ */
+document.addEventListener('DOMContentLoaded', function () {
+    const raw = sessionStorage.getItem('rtp_toast_pending');
+    if (raw) {
+        try {
+            const t = JSON.parse(raw);
+            sessionStorage.removeItem('rtp_toast_pending');
+            if (typeof mostrarToast === 'function') mostrarToast(t.mensaje, t.icono);
+        } catch (e) { /* ignore */ }
     }
-}
-
-function abrirModalDragProgramadoProyecto() {
-    DRAG_PROYECTO_PROGRAMAR = true;
-    const btn = document.getElementById('btnCountdownProgramar');
-    const txt = document.getElementById('countdownTexto');
-    const wrap = document.getElementById('dragFechaWrap');
-    const btnConfirm = document.getElementById('btnConfirmarProgramar');
-    const input = document.getElementById('inputFechaProgramar');
-    
-    btn.disabled = true;
-    btn.classList.remove('ready');
-    btn.style.display = '';
-    txt.textContent = 'Espera 8s...';
-    wrap.classList.remove('visible');
-    btnConfirm.disabled = true;
-    btnConfirm.textContent = '💾 Programar';
-    input.value = '';
-    
-    if (COUNTDOWN_INTERVAL) { clearInterval(COUNTDOWN_INTERVAL); COUNTDOWN_INTERVAL = null; }
-    document.getElementById('modalDragProgramado').classList.remove('hidden');
-    
-    let segundos = 8;
-    COUNTDOWN_INTERVAL = setInterval(() => {
-        segundos--;
-        if (segundos > 0) {
-            txt.textContent = 'Espera ' + segundos + 's...';
-        } else {
-            clearInterval(COUNTDOWN_INTERVAL);
-            COUNTDOWN_INTERVAL = null;
-            txt.textContent = '✅ Continuar';
-            btn.disabled = false;
-            btn.classList.add('ready');
-        }
-    }, 1000);
-}
+});
 </script>
 </body>
 </html>

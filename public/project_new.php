@@ -290,6 +290,16 @@ if ($user['rol'] === 'visualizador') {
     line-height: 1.4;
 }
 
+.fecha-fin-error {
+    display: none;
+    color: #b42318;
+    font-size: 9.5pt;
+    font-weight: 600;
+    margin: 6px 0 12px 4px;
+    line-height: 1.4;
+}
+.fecha-fin-error.visible { display: block; }
+
 /* ============ INVITACIONES ============ */
 .info-roles {
     background: #f8fafc;
@@ -454,11 +464,12 @@ if ($user['rol'] === 'visualizador') {
                     <!-- FECHA DE FIN -->
                     <label class="prog-label" style="margin-top:22px;">🏁 Fecha de finalización</label>
                     <div class="date-row-fin">
-                        <input type="date" id="fechaFin">
+                        <input type="date" id="fechaFin" onchange="validarFechaFinSeleccionada()">
                         <label class="date-check">
                             <input type="checkbox" id="checkFechaFin" onchange="toggleFechaFin()"> Aún sin asignar
                         </label>
                     </div>
+                    <p class="fecha-fin-error" id="fechaFinError" role="alert">⚠️ Elige una nueva fecha límite.</p>
                     <p class="date-hint">
                         💡 Si no conoces la fecha de término exacta, puedes dejarla en blanco. Podrás agregarla o modificarla después desde el detalle del proyecto.
                     </p>
@@ -558,7 +569,10 @@ function irPaso2() {
     mostrarPaso(2);
 }
 
-function irPaso3() { mostrarPaso(3); }
+function irPaso3() {
+    if (!validarFechasProyecto()) return;
+    mostrarPaso(3);
+}
 
 /* ============================================================ */
 /* PASO 1 */
@@ -570,6 +584,104 @@ document.getElementById('proyectoNombre').addEventListener('input', function () 
 /* ============================================================ */
 /* PASO 2: APERTURA Y FECHA FIN */
 /* ============================================================ */
+
+// Fecha local YYYY-MM-DD para evitar desfases de zona horaria.
+function fechaLocalHoy() {
+    const hoy = new Date();
+    const yyyy = hoy.getFullYear();
+    const mm = String(hoy.getMonth() + 1).padStart(2, '0');
+    const dd = String(hoy.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
+function sumarDiasFecha(fecha, dias) {
+    if (!fecha) return '';
+    const [yyyy, mm, dd] = fecha.split('-').map(Number);
+    const fechaObj = new Date(yyyy, mm - 1, dd);
+    fechaObj.setDate(fechaObj.getDate() + dias);
+    return `${fechaObj.getFullYear()}-${String(fechaObj.getMonth() + 1).padStart(2, '0')}-${String(fechaObj.getDate()).padStart(2, '0')}`;
+}
+
+function obtenerFechaInicioProyecto() {
+    if (state.apertura.tipo === 'programar') {
+        return document.getElementById('fechaApertura').value || '';
+    }
+    if (state.apertura.tipo === 'ahora') {
+        return fechaLocalHoy();
+    }
+    return '';
+}
+
+function mostrarErrorFechaFin(mostrar) {
+    const error = document.getElementById('fechaFinError');
+    if (error) error.classList.toggle('visible', !!mostrar);
+}
+
+function actualizarReglaFechaFin(limpiarSiInvalida = true) {
+    const inputFin = document.getElementById('fechaFin');
+    const checkFin = document.getElementById('checkFechaFin');
+    const fechaInicio = obtenerFechaInicioProyecto();
+    const fechaMinima = fechaInicio ? sumarDiasFecha(fechaInicio, 1) : '';
+
+    if (fechaMinima) inputFin.min = fechaMinima;
+    else inputFin.removeAttribute('min');
+
+    if (checkFin.checked) {
+        mostrarErrorFechaFin(false);
+        return true;
+    }
+
+    if (inputFin.value && fechaMinima && inputFin.value < fechaMinima) {
+        if (limpiarSiInvalida) {
+            inputFin.value = '';
+            state.fecha_fin = null;
+            mostrarErrorFechaFin(true);
+        }
+        return false;
+    }
+
+    state.fecha_fin = inputFin.value || null;
+    if (inputFin.value) mostrarErrorFechaFin(false);
+    return true;
+}
+
+function validarFechaFinSeleccionada() {
+    const inputFin = document.getElementById('fechaFin');
+    if (!actualizarReglaFechaFin(false)) {
+        inputFin.value = '';
+        state.fecha_fin = null;
+        mostrarErrorFechaFin(true);
+        return;
+    }
+    state.fecha_fin = inputFin.value || null;
+    mostrarErrorFechaFin(false);
+}
+
+function validarFechasProyecto() {
+    if (!state.apertura.tipo) {
+        alert('Selecciona cómo iniciará el proyecto.');
+        return false;
+    }
+
+    if (state.apertura.tipo === 'programar') {
+        validarFechaProgramada();
+        if (!state.apertura.fecha || !state.apertura.hora) {
+            alert('Debes seleccionar fecha y hora de apertura.');
+            return false;
+        }
+    }
+
+    if (!actualizarReglaFechaFin(false)) {
+        const inputFin = document.getElementById('fechaFin');
+        inputFin.value = '';
+        state.fecha_fin = null;
+        mostrarErrorFechaFin(true);
+        alert('La fecha de finalización debe ser como mínimo un día después de la fecha de inicio. Elige una nueva fecha límite.');
+        return false;
+    }
+    return true;
+}
+
 function seleccionarApertura(tipo) {
     state.apertura.tipo = tipo;
 
@@ -586,15 +698,11 @@ function seleccionarApertura(tipo) {
         document.getElementById('horaApertura').value = '09:00';
         document.getElementById('btnNext2').disabled = false;
     } else {
-        const hoy = new Date();
-        hoy.setDate(hoy.getDate() + 1);
-        const yyyy = hoy.getFullYear();
-        const mm = String(hoy.getMonth() + 1).padStart(2, '0');
-        const dd = String(hoy.getDate()).padStart(2, '0');
-        document.getElementById('fechaApertura').setAttribute('min', `${yyyy}-${mm}-${dd}`);
-
+        document.getElementById('fechaApertura').setAttribute('min', sumarDiasFecha(fechaLocalHoy(), 1));
         validarFechaProgramada();
     }
+
+    actualizarReglaFechaFin(true);
 }
 
 function validarFechaProgramada() {
@@ -607,35 +715,32 @@ function validarFechaProgramada() {
 
     if (!fecha || !hora) {
         btn.disabled = true;
+        actualizarReglaFechaFin(true);
         return;
     }
 
     const fechaHora = new Date(`${fecha}T${hora}:00`);
-    const ahora = new Date();
-
-    if (fechaHora <= ahora) {
-        btn.disabled = true;
-    } else {
-        btn.disabled = false;
-    }
+    btn.disabled = fechaHora <= new Date();
+    actualizarReglaFechaFin(true);
 }
 
 function actualizarPreview() {
-    if (state.apertura.tipo === 'programar') {
-        validarFechaProgramada();
-    }
+    if (state.apertura.tipo === 'programar') validarFechaProgramada();
+    else actualizarReglaFechaFin(true);
 }
 
 function toggleFechaFin() {
     const check = document.getElementById('checkFechaFin');
     const input = document.getElementById('fechaFin');
-    
+
     if (check.checked) {
         input.value = '';
         input.disabled = true;
         state.fecha_fin = null;
+        mostrarErrorFechaFin(false);
     } else {
         input.disabled = false;
+        actualizarReglaFechaFin(true);
     }
 }
 
@@ -697,6 +802,7 @@ function copiarLink() {
 /* ============================================================ */
 async function finalizar() {
     if (!state.proyecto.nombre) { alert('Falta el nombre del proyecto.'); return; }
+    if (!validarFechasProyecto()) return;
 
     let fecha_apertura = null;
     let fecha_inicio = null;
@@ -713,7 +819,8 @@ async function finalizar() {
         fecha_inicio = new Date().toISOString().slice(0, 10);
     }
 
-    const fecha_fin = document.getElementById('checkFechaFin').checked ? null : document.getElementById('fechaFin').value;
+    const fecha_fin = document.getElementById('checkFechaFin').checked ? null : (document.getElementById('fechaFin').value || null);
+    state.fecha_fin = fecha_fin;
 
     const btn = document.getElementById('btnFinalizar');
     btn.disabled = true;

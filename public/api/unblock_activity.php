@@ -13,7 +13,6 @@ $nueva_fecha = $d['nueva_fecha'] ?? null;
 
 if (!$id_actividad) json_response(['error' => 'ID requerido'], 400);
 
-// Obtener estado actual
 $stmt = db()->prepare("
     SELECT estado, estado_antes_bloqueo, fecha_limite, id_proyecto, titulo
     FROM gestion_actividades
@@ -25,16 +24,18 @@ $act = $stmt->fetch();
 if (!$act) json_response(['error' => 'Actividad no encontrada'], 404);
 if ($act['estado'] !== 'bloqueado') json_response(['error' => 'No está bloqueada'], 400);
 
-// Estado al que vuelve (por defecto "por_hacer" si no hay guardado)
 $estado_vuelve = $act['estado_antes_bloqueo'] ?: 'por_hacer';
 
-// Validar estado
-if (!in_array($estado_vuelve, ['por_hacer', 'en_curso', 'en_revision', 'completada'])) {
+if (!in_array($estado_vuelve, ['por_hacer', 'en_curso', 'en_revision', 'programado', 'completada'])) {
     $estado_vuelve = 'por_hacer';
 }
 
+// Nombre del proyecto para el toast
+$stmtNom = db()->prepare("SELECT nombre FROM gestion_proyectos WHERE id_proyecto = ?");
+$stmtNom->execute([(int)$act['id_proyecto']]);
+$proyecto_nombre = $stmtNom->fetchColumn() ?: null;
+
 try {
-    // Desbloquear
     if ($nueva_fecha) {
         db()->prepare("
             UPDATE gestion_actividades
@@ -58,14 +59,12 @@ try {
         ")->execute([$estado_vuelve, $user['id_usuario'], $id_actividad]);
     }
 
-    // Registrar en historial de bloqueos de actividad (tu tabla)
     db()->prepare("
         INSERT INTO gestion_historial_bloqueos_actividad
             (id_actividad, accion, fecha_limite_anterior, fecha_limite_nueva, realizado_por)
         VALUES (?, 'desbloqueo', ?, ?, ?)
     ")->execute([$id_actividad, $act['fecha_limite'], $nueva_fecha, $user['id_usuario']]);
 
-    // 📝 Registrar en el historial DEL PROYECTO
     $descripcion = $nueva_fecha
         ? 'Se desbloqueó la actividad "' . $act['titulo'] . '" y se reajustó la fecha a ' . $nueva_fecha
         : 'Se desbloqueó la actividad "' . $act['titulo'] . '", manteniendo la fecha original';
@@ -82,7 +81,6 @@ try {
         ]
     );
 
-    // Notificar
     $stmtResp = db()->prepare("
         SELECT id_usuario FROM gestion_actividades_responsables
         WHERE id_actividad = ?
@@ -104,7 +102,20 @@ try {
         ]);
     }
 
-    json_response(['ok' => true, 'estado_vuelve' => $estado_vuelve]);
+    // ✅ Recalcular avance y evaluar jerarquía
+    recalcular_avance_proyecto((int)$act['id_proyecto']);
+    $jerarquia = actualizar_columna_proyecto_por_jerarquia((int)$act['id_proyecto']);
+
+    json_response([
+        'ok'                    => true,
+        'estado_vuelve'         => $estado_vuelve,
+        'nombre_proyecto'       => $proyecto_nombre,
+        'requiere_confirmacion' => $jerarquia['requiere_confirmacion'] ?? false,
+        'columna_actual'        => $jerarquia['columna_actual'] ?? null,
+        'columna_nueva'         => $jerarquia['columna_nueva'] ?? null,
+        'fijada_por_nombre'     => $jerarquia['fijada_por_nombre'] ?? '',
+        'columna_aplicada'      => $jerarquia['columna_aplicada'] ?? null,
+    ]);
 
 } catch (Exception $e) {
     json_response(['error' => 'Error: ' . $e->getMessage()], 500);

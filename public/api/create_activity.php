@@ -35,6 +35,11 @@ if ($porcentaje_aporte > 100) $porcentaje_aporte = 100;
 
 bloquear_si_proyecto_bloqueado($id_proyecto);
 
+// Nombre del proyecto para el toast
+$stmtProy = db()->prepare("SELECT nombre FROM gestion_proyectos WHERE id_proyecto = ?");
+$stmtProy->execute([$id_proyecto]);
+$proyecto_nombre = $stmtProy->fetchColumn() ?: null;
+
 try {
     $stmt = db()->prepare("
         INSERT INTO gestion_actividades
@@ -55,7 +60,8 @@ try {
         $user['id_usuario']
     ]);
 
-    $id_actividad = $stmt->fetch()['id_actividad'];
+    $row = $stmt->fetch();
+    $id_actividad = $row['id_actividad'] ?? null;
 
     registrar_historial(
         $id_proyecto,
@@ -85,10 +91,22 @@ try {
         ]);
     }
 
-    // ✅ NUEVO: recalcular % de avance del proyecto
+    // ✅ 1. Recalcular % de avance del proyecto
     recalcular_avance_proyecto($id_proyecto);
 
-    json_response(['ok' => true, 'id_actividad' => $id_actividad]);
+    // ✅ 2. Mover el proyecto según jerarquía (capturando resultado)
+    $jerarquia = actualizar_columna_proyecto_por_jerarquia($id_proyecto);
+
+    json_response([
+        'ok'                    => true,
+        'id_actividad'          => $id_actividad,
+        'nombre_proyecto'       => $proyecto_nombre,
+        'requiere_confirmacion' => $jerarquia['requiere_confirmacion'] ?? false,
+        'columna_actual'        => $jerarquia['columna_actual'] ?? null,
+        'columna_nueva'         => $jerarquia['columna_nueva'] ?? null,
+        'fijada_por_nombre'     => $jerarquia['fijada_por_nombre'] ?? '',
+        'columna_aplicada'      => $jerarquia['columna_aplicada'] ?? null,
+    ]);
 
 } catch (Exception $e) {
     json_response(['error' => 'Error: ' . $e->getMessage()], 500);

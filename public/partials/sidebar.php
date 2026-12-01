@@ -55,8 +55,8 @@ if (function_exists('db') && $u) {
         
         <a href="calendar.php">📅 Calendario</a>
 
-        <?php if ($u && $u['rol'] === 'administrador'): ?>
-            <a href="admin_users.php">👥 Usuarios</a>
+        <?php if ($u && $u['rol'] === 'superadmin'): ?>
+            <a href="admin_users.php">👥 Gestión de Usuarios</a>
         <?php endif; ?>
     </nav>
 

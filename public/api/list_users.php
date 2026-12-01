@@ -1,26 +1,55 @@
 <?php
-$u = current_user();
-?>
-<aside class="sidebar">
-    <div class="logo-header">
-        <img src="assets/img/logo-rtp.png" alt="RTP">
-    </div>
+require_once __DIR__ . '/../../src/auth.php';
+require_once __DIR__ . '/../../src/helpers.php';
 
-    <nav>
-        <a href="dashboard.php">🏠 Dashboard</a>
-        <a href="projects.php">📁 Proyectos</a>
-        <a href="projects.php?archivados=1">📦 Archivados</a>
-        <a href="notifications.php">🔔 Notificaciones</a>
-        <a href="calendar.php">📅 Calendario</a>
+// ============================================================
+// AUTORIZACIÓN: EXCLUSIVAMENTE SUPERADMIN
+// ============================================================
+$user = current_user();
 
-        <?php if ($u['rol'] === 'administrador'): ?>
-            <a href="admin_users.php">👥 Usuarios</a>
-        <?php endif; ?>
-    </nav>
+if (!$user || $user['rol'] !== 'superadmin') {
+    json_response([
+        'error' => 'Acceso denegado. Solo SUPERADMIN puede consultar usuarios.'
+    ], 403);
+}
 
-    <div class="user-box">
-        <span><?= h($u['nombre_completo']) ?></span>
-        <small><?= h($u['rol']) ?></small>
-        <a href="logout.php">Cerrar sesión</a>
-    </div>
-</aside>
+try {
+
+    // ========================================================
+    // CONSULTAR USUARIOS DISPONIBLES PARA REASIGNACIÓN
+    // ========================================================
+    // Se incluyen todos los usuarios NO eliminados (activos e
+    // inactivos) para que el superadmin siempre tenga candidatos
+    // al reasignar actividades/proyectos antes de eliminar.
+    // ========================================================
+    $stmt = db()->prepare("
+        SELECT
+            id_usuario,
+            nombre_completo,
+            nombre_usuario,
+            correo,
+            rol,
+            activo,
+            actividades_finalizadas
+        FROM gestion_usuarios
+        WHERE eliminado = FALSE
+        ORDER BY nombre_completo ASC
+    ");
+
+    $stmt->execute();
+
+    $usuarios = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    json_response([
+        'ok' => true,
+        'usuarios' => $usuarios
+    ]);
+
+} catch (PDOException $e) {
+
+    error_log('list_users.php: ' . $e->getMessage());
+
+    json_response([
+        'error' => 'No fue posible consultar los usuarios.'
+    ], 500);
+}
